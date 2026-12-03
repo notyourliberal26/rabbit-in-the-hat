@@ -59,13 +59,20 @@ function holdable(el, fn) {
   el.addEventListener('contextmenu', e => e.preventDefault());
 }
 
-// The mascot: a looping video if an animated file is in assets/, otherwise the still image.
+// The mascot: a looping video if an animated file was dropped into assets/, otherwise the WebGL rig
+// (renderer/mascot.js), otherwise the still image.  opts go to MascotRig.create (entrance, personality).
 let MASCOT = '../assets/mascot.webp';
-function mascotEl(cls = '') {
+function mascotEl(cls = '', opts = {}) {
   if (/\.(webm|mp4)$/i.test(MASCOT)) {
     const v = h('video', { class: 'mascot ' + cls, src: MASCOT, autoplay: true, loop: true, muted: true, playsinline: true });
     v.muted = true;
     return v;
+  }
+  if (window.MascotRig && /mascot\.webp$/.test(MASCOT)) {
+    const r = MascotRig.create(Object.assign({ motion: settings.mascotMotion || 'auto' }, opts));
+    r.el.classList.add('mascot');
+    if (cls) r.el.classList.add(...cls.split(' ').filter(Boolean));
+    return r.el;
   }
   return h('img', { class: 'mascot ' + cls, src: MASCOT, alt: '' });
 }
@@ -668,7 +675,7 @@ function passTurn(skipUndo) {
 function chooseFirst() {
   const m = modal({
     title: 'Who goes first?', closable: true,
-    body: h('div', { class: 'hat-show' }, mascotEl(), h('p', { style: { fontSize: '20px', margin: 0 } }, 'Pull a name out of the hat, or tap your own panel.')),
+    body: h('div', { class: 'hat-show' }, mascotEl('', { personality: false }), h('p', { style: { fontSize: '20px', margin: 0 } }, 'Pull a name out of the hat, or tap your own panel.')),
     actions: [
       { label: 'I\'ll tap a panel', fn: () => { pickMode = true; game.seats.forEach((_, i) => renderPanel(i)); } },
       { label: '🎩 Pull from the hat', cls: 'gold', fn: () => hatSpin() }
@@ -759,7 +766,7 @@ function winnerShow(si) {
   modal({
     title: '', closable: true, rot: seatRot(si) === 180 ? 180 : 0,
     body: h('div', { class: 'hat-show' },
-      mascotEl('pop'),
+      mascotEl('pop', { entrance: false }),
       h('div', { class: 'big-name', style: { color: s.color } }, s.name + ' wins!'),
       h('div', { style: { fontSize: '22px', color: 'var(--muted)' } }, s.commander || ''),
       h('div', { style: { fontSize: '18px', color: 'var(--muted)' } }, `${game.round} round${game.round === 1 ? '' : 's'} · ${fmtDur(gameElapsed(), true)}`),
@@ -916,7 +923,7 @@ function editDeck(p, d, done) {
 function renderRoster() {
   const list = $('#roster-list');
   if (!roster.players.length) {
-    list.replaceChildren(h('div', { class: 'empty' }, mascotEl(), h('p', null, 'No one in the hat yet. Add your regulars and their decks.')));
+    list.replaceChildren(h('div', { class: 'empty' }, mascotEl('', { entrance: false }), h('p', null, 'No one in the hat yet. Add your regulars and their decks.')));
     return;
   }
   list.replaceChildren(...roster.players.map(p => h('div', { class: 'player-card', style: { '--pc': p.color } },
@@ -943,7 +950,7 @@ function renderStats() {
   }
   const body = $('#stats-body');
   if (!list.length) {
-    body.replaceChildren(h('div', { class: 'empty' }, mascotEl(), h('p', null, 'No games yet. Finish a game and it lands here.')));
+    body.replaceChildren(h('div', { class: 'empty' }, mascotEl('', { entrance: false }), h('p', null, 'No games yet. Finish a game and it lands here.')));
     return;
   }
   const P = new Map(), D = new Map();
@@ -1011,6 +1018,32 @@ document.addEventListener('keydown', e => {
   if (e.key.toLowerCase() === 'z' && e.ctrlKey) undo();
 });
 
+// ---------- dev: mascot action panel (Ctrl+Shift+M, only when running from source) ----------
+function mascotDevPanel() {
+  let panel = null;
+  document.addEventListener('keydown', e => {
+    if (!(e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm')) return;
+    if (panel) { panel.remove(); panel = null; return; }
+    const out = h('pre', { class: 'dev-out' }, '');
+    const btn = (label, fn) => h('button', { class: 'chip', onclick: fn }, label);
+    panel = h('div', { class: 'dev-panel' },
+      h('b', null, 'Mascot (dev)'),
+      ...MascotRig.actions.map(a => btn(a, () => MascotRig.playAll(a))),
+      ...Object.keys(MascotRig.missing).map(a => h('button', { class: 'chip', disabled: true, title: 'needs art: ' + MascotRig.missing[a] }, a + ' (no art)')),
+      btn('Replay entrance', () => MascotRig.entranceAll()),
+      btn('Motion: ' + (settings.mascotMotion || 'auto'), async e => {
+        const order = ['auto', 'full', 'gentle', 'still'];
+        settings.mascotMotion = order[(order.indexOf(settings.mascotMotion || 'auto') + 1) % order.length];
+        await store.set('settings', settings);
+        e.target.textContent = 'Motion: ' + settings.mascotMotion;
+        $('#home-mascot').replaceChildren(mascotEl());
+      }),
+      btn('Frame stats', () => { out.textContent = [...MascotRig.live].map(r => JSON.stringify(r.stats())).join('\n'); }),
+      out);
+    document.body.append(panel);
+  });
+}
+
 // ---------- boot ----------
 (async function boot() {
   roster = (await store.get('roster')) || { players: [] };
@@ -1021,4 +1054,5 @@ document.addEventListener('keydown', e => {
   try { MASCOT = (await store.mascot?.()) || MASCOT; } catch {}
   $('#home-mascot').replaceChildren(mascotEl());
   renderHome();
+  try { if (await store.dev?.()) mascotDevPanel(); } catch {}
 })();

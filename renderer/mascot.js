@@ -1,0 +1,380 @@
+'use strict';
+/*
+  Mascot rig — draws the layered mascot with WebGL and runs its moves on one requestAnimationFrame clock.
+
+  Layers come from assets/mascot/ (made by tools/mascot-src/cut.py from the approved master):
+    base   master with the cards removed; breathing / head motion is a smooth warp of the region above the hat brim
+    eyes   red glow (additive, for intensity) and a socket-colored lid (top-down wipe, for blinks and narrowing)
+    cards  the five mana cards, each moving on its own pivot
+  plus procedural effects: smoke pulse (in the base shader), card auras and sparks (soft additive sprites).
+
+  States: loading -> entrance -> idle -> personality -> idle.  Actions need art to exist; ones that need layers we
+  do not have yet (yawn, hatSurprise) are listed in MascotRig.missing and are never scheduled.
+
+  MascotRig.create({ entrance, personality, motion })   motion: 'auto' | 'full' | 'gentle' | 'still'
+  'auto' is full motion, or gentle (breathing, blinks, card float; no entrance, actions or sparks) under prefers-reduced-motion. -> { el, play(name), entrance(), destroy(), stats() }
+*/
+(() => {
+  const ROOT = '../assets/mascot/';
+  const SIZE = 1254;
+  const TAU = Math.PI * 2;
+
+  // ---------- easing / timing helpers ----------
+  const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
+  const seg = (t, a, b) => clamp01((t - a) / (b - a));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const E = {
+    inOut: t => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2),
+    out: t => 1 - (1 - t) ** 3,
+    in: t => t * t * t,
+    back: t => { const c = 1.9, c3 = c + 1; return 1 + c3 * (t - 1) ** 3 + c * (t - 1) ** 2; }
+  };
+  // envelope: ramps up over [a,b], holds, ramps down over [c,d]
+  const env = (t, a, b, c, d, f = E.inOut) => (t < b ? f(seg(t, a, b)) : t < c ? 1 : 1 - f(seg(t, c, d)));
+  const rand = (a, b) => a + Math.random() * (b - a);
+
+  // ---------- shared assets ----------
+  let assetsP = null;
+  function loadAssets() {
+    if (assetsP) return assetsP;
+    const img = f => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = ROOT + f; });
+    assetsP = fetch(ROOT + 'manifest.json').then(r => r.json()).then(async m => {
+      const files = ['base.webp', ...Object.values(m.cards).map(c => c.file), ...Object.values(m.eyes).flatMap(e => [e.glow, e.lid])];
+      const images = {};
+      await Promise.all(files.map(async f => { images[f] = await img(f); }));
+      return { m, images };
+    });
+    return assetsP;
+  }
+
+  // ---------- shaders ----------
+  const VS = `attribute vec2 pos; attribute vec2 uvIn; varying vec2 uv;
+    void main(){ uv = uvIn; gl_Position = vec4(pos, 0.0, 1.0); }`;
+  const NOISE = `
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }`;
+  const FS_BASE = `precision mediump float; varying vec2 uv; uniform sampler2D tex;
+    uniform float lift, tilt, brim, aura, reveal, time; uniform vec2 neck; uniform vec4 body;
+    ${NOISE}
+    void main(){
+      vec2 d = (uv - body.xy) / body.zw;
+      float w = smoothstep(1.0, 0.5, length(d)) * smoothstep(brim, brim - 0.13, uv.y);
+      vec2 q = uv; q.y += lift * w;
+      float a = -tilt * w; vec2 r = q - neck;
+      q = neck + vec2(r.x * cos(a) - r.y * sin(a), r.x * sin(a) + r.y * cos(a));
+      vec4 c = texture2D(tex, q);
+      float smoke = clamp((c.r - max(c.g, c.b)) * 2.4, 0.0, 1.0);
+      c.rgb += c.rgb * smoke * aura;
+      // entrance: everything above a noisy line rising from the bottom is still smoke-dark
+      float line = 1.08 - reveal * 1.16 + (vnoise(vec2(uv.x * 9.0, time * 1.5)) - 0.5) * 0.05;
+      float vis = smoothstep(line - 0.015, line + 0.015, uv.y);
+      float edge = (1.0 - abs(uv.y - line) / 0.03) * step(abs(uv.y - line), 0.03) * step(0.001, reveal) * step(reveal, 0.999);
+      gl_FragColor = vec4(c.rgb * vis + vec3(1.0, 0.18, 0.1) * edge * 0.9, 1.0);
+    }`;
+  const FS_SPRITE = `precision mediump float; varying vec2 uv; uniform sampler2D tex;
+    uniform float alpha, wipe, dissolve, boost; uniform vec3 edgeColor;
+    ${NOISE}
+    void main(){
+      vec4 c = texture2D(tex, uv);
+      float k = 1.0 - smoothstep(wipe - 0.05, wipe + 0.05, uv.y);
+      float n = vnoise(uv * 7.0) * 0.65 + vnoise(uv * 19.0) * 0.35;
+      float keep = smoothstep(dissolve - 0.02, dissolve + 0.02, n);
+      float rim = (1.0 - smoothstep(0.0, 0.09, n - dissolve)) * step(dissolve, n) * step(0.0, dissolve);
+      gl_FragColor = c * vec4(vec3(boost), 1.0) * alpha * k * keep + vec4(edgeColor * rim * c.a * alpha * 1.6, 0.0);
+    }`;
+  const FS_GLOW = `precision mediump float; varying vec2 uv; uniform vec3 color; uniform float alpha;
+    void main(){ float d = length(uv * 2.0 - 1.0); float a = pow(clamp(1.0 - d, 0.0, 1.0), 2.2);
+      gl_FragColor = vec4(color * a * alpha, 0.0); }`;
+
+  const CARD_COLORS = {
+    white: [1.0, 0.86, 0.62], blue: [0.25, 0.5, 1.0], skull: [0.7, 0.3, 1.0], green: [0.35, 0.95, 0.35], red: [1.0, 0.15, 0.2]
+  };
+  const ACTIONS = { glare: 2.5, cardTrick: 4.0 };          // seconds; these work on the layers we have
+  const WEIGHTS = { glare: 25, cardTrick: 25 };            // brief weights; yawn 30 / hatSurprise 20 wait on art
+  const MISSING = { yawn: 'mouth + paw poses', hatSurprise: 'separate wearable hat, paws and the baby rabbit' };
+
+  const live = new Set();
+
+  function create(opts = {}) {
+    const o = Object.assign({ entrance: true, personality: true, motion: 'auto' }, opts);
+    const mode = o.motion === 'auto' ? (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'gentle' : 'full') : o.motion;
+    const still = mode === 'still', gentle = mode === 'gentle';
+    if (gentle) { o.entrance = false; o.personality = false; }
+    const el = document.createElement('div');
+    el.className = 'rig';
+    const fallback = document.createElement('img');
+    fallback.src = '../assets/mascot.webp'; fallback.alt = ''; fallback.className = 'rig-still';
+    const canvas = document.createElement('canvas');
+    el.append(fallback, canvas);
+
+    const api = { el, play, entrance: () => !gentle && !still && startEntrance(), destroy, stats, mode, get state() { return state; } };
+    let gl, progs, tex = {}, buf, A, raf = 0, destroyed = false;
+    let state = 'loading', clock = 0, last = 0, visible = true, goneFor = 0;
+    let action = null, nextActionAt = rand(20, 45), lastAction = '', firstTrick = true;
+    let ent = null, blinkAt = rand(1.5, 4), blinkT = -1;
+    const frames = [];
+    let sparks = [];
+
+    if (!still) live.add(api);
+    loadAssets().then(a => { if (!destroyed) init(a); }).catch(() => { state = 'fallback'; });
+
+    function init(a) {
+      A = a;
+      gl = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: true });
+      if (!gl) { state = 'fallback'; return; }
+      const compile = (vs, fs) => {
+        const p = gl.createProgram();
+        for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+          const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+          if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+          gl.attachShader(p, s);
+        }
+        gl.bindAttribLocation(p, 0, 'pos'); gl.bindAttribLocation(p, 1, 'uvIn');
+        gl.linkProgram(p);
+        const u = {};
+        const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+        for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+        return { p, u };
+      };
+      try { progs = { base: compile(VS, FS_BASE), sprite: compile(VS, FS_SPRITE), glow: compile(VS, FS_GLOW) }; }
+      catch (e) { console.warn('mascot shader', e); state = 'fallback'; return; }
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      for (const [f, im] of Object.entries(A.images)) {
+        const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        tex[f] = t;
+      }
+      buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+      gl.enable(gl.BLEND);
+      // each card idles on its own period / phase so they never move in step
+      const names = Object.keys(A.m.cards);
+      A.cards = names.map((n, i) => ({ n, ...A.m.cards[n], period: 3.2 + i * 0.63, phase: i * 1.37, rotPeriod: 4.1 + i * 0.47, glowPeriod: 2.6 + i * 0.71 }));
+      if (o.entrance && !still) startEntrance(); else state = 'idle';
+      const io = new IntersectionObserver(es => { visible = es[0].isIntersecting; });
+      io.observe(el); api._io = io;
+      el.classList.add('ready');
+      if (still) { resize(); render(0); return; }
+      last = performance.now();
+      raf = requestAnimationFrame(loop);
+    }
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const px = Math.min(SIZE, Math.round(el.clientWidth * dpr));
+      if (px > 0 && canvas.width !== px) { canvas.width = px; canvas.height = px; }
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+
+    function loop(now) {
+      if (destroyed) return;
+      raf = requestAnimationFrame(loop);
+      const dtMs = now - last; last = now;
+      if (!el.isConnected) { goneFor += dtMs; if (goneFor > 3000) destroy(); return; }
+      goneFor = 0;
+      if (document.hidden || !visible || el.clientWidth === 0) return;   // paused: the clock simply stops
+      const dt = Math.min(dtMs, 50) / 1000;                                 // no catch-up bursts after a pause
+      frames.push(dtMs); if (frames.length > 600) frames.shift();
+      clock += dt;
+      resize();
+      update(dt);
+      render(clock);
+    }
+
+    // ---------- state machine ----------
+    function startEntrance() { ent = { t0: clock }; action = null; state = 'entrance'; sparks = []; }
+    function play(name) {
+      if (gentle || still) return false;
+      if (MISSING[name]) { console.info(`mascot: "${name}" needs art that does not exist yet: ${MISSING[name]}`); return false; }
+      if (!ACTIONS[name] || state === 'entrance' || action) return false;
+      const a = { name, t0: clock, dur: ACTIONS[name] };
+      if (name === 'cardTrick') {
+        const names = A.cards.map(c => c.n);
+        a.card = firstTrick ? 'red' : names[Math.floor(Math.random() * names.length)];
+        firstTrick = false;
+      }
+      action = a; state = 'personality'; return true;
+    }
+    function pickAction() {
+      const pool = Object.entries(WEIGHTS).filter(([n]) => n !== lastAction);
+      let r = Math.random() * pool.reduce((s, [, w]) => s + w, 0);
+      for (const [n, w] of pool) { if ((r -= w) <= 0) return n; }
+      return pool[0][0];
+    }
+
+    function update(dt) {
+      if (state === 'entrance' && clock - ent.t0 >= 3.0) { state = 'idle'; ent = null; nextActionAt = clock + rand(20, 45); }
+      if (action && clock - action.t0 >= action.dur) {
+        lastAction = action.name; action = null; state = 'idle'; nextActionAt = clock + rand(20, 45);
+      }
+      if (state === 'idle' && o.personality && clock >= nextActionAt) play(pickAction());
+      // blinks every 3-7 s, 180 ms, never during the entrance
+      if (blinkT < 0 && clock >= blinkAt && state !== 'entrance') { blinkT = 0; }
+      if (blinkT >= 0) { blinkT += dt; if (blinkT > 0.18) { blinkT = -1; blinkAt = clock + rand(3, 7); } }
+      // sparks: a few embers rising out of the smoke ring
+      const want = gentle ? 0 : el.clientWidth < 260 ? 8 : 18;
+      if (sparks.length < want && Math.random() < dt * 6) {
+        const ang = rand(0, TAU), rad = rand(470, 580);
+        sparks.push({ x: 627 + Math.cos(ang) * rad, y: 640 + Math.sin(ang) * rad * 0.95, vx: rand(-8, 8), vy: rand(-38, -16),
+          life: 0, max: rand(2.5, 5), size: rand(10, 22), color: Math.random() < .75 ? [1, .22, .12] : Math.random() < .5 ? [1, .55, .15] : [.7, .25, 1] });
+      }
+      for (const s of sparks) { s.life += dt; s.x += s.vx * dt; s.y += s.vy * dt; s.vx += Math.sin(clock * 2 + s.y * .02) * dt * 6; }
+      sparks = sparks.filter(s => s.life < s.max);
+    }
+
+    // ---------- drawing ----------
+    const verts = new Float32Array(16);
+    const X = x => (x / SIZE) * 2 - 1, Y = y => 1 - (y / SIZE) * 2;
+    function quad(box, pivot, dx, dy, ang, sc) {
+      const [x, y, w, h] = box, [px, py] = pivot, c = Math.cos(ang), s = Math.sin(ang);
+      const pts = [[x, y, 0, 0], [x + w, y, 1, 0], [x, y + h, 0, 1], [x + w, y + h, 1, 1]];
+      pts.forEach(([qx, qy, u, v], i) => {
+        const rx = (qx - px) * sc, ry = (qy - py) * sc;
+        verts[i * 4] = X(px + rx * c - ry * s + dx); verts[i * 4 + 1] = Y(py + rx * s + ry * c + dy);
+        verts[i * 4 + 2] = u; verts[i * 4 + 3] = v;
+      });
+      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    function sprite(file, box, pivot, { dx = 0, dy = 0, ang = 0, sc = 1, alpha = 1, wipe = 1.1, dissolve = -1, boost = 1, edge = [0, 0, 0], add = false } = {}) {
+      const P = progs.sprite; gl.useProgram(P.p);
+      gl.blendFunc(gl.ONE, add ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindTexture(gl.TEXTURE_2D, tex[file]);
+      gl.uniform1f(P.u.alpha, alpha); gl.uniform1f(P.u.wipe, wipe); gl.uniform1f(P.u.dissolve, dissolve);
+      gl.uniform1f(P.u.boost, boost); gl.uniform3fv(P.u.edgeColor, edge);
+      quad(box, pivot, dx, dy, ang, sc);
+    }
+    function glow(cx, cy, r, color, alpha) {
+      const P = progs.glow; gl.useProgram(P.p);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.uniform3fv(P.u.color, color); gl.uniform1f(P.u.alpha, alpha);
+      quad([cx - r, cy - r, r * 2, r * 2], [cx, cy], 0, 0, 0, 1);
+    }
+
+    function render(t) {
+      if (!gl) return;
+      const m = A.m, rig = m.rig;
+      const et = ent ? t - ent.t0 : 99;                // entrance time
+      const at = action ? t - action.t0 : 0;           // action time
+      const is = n => action && action.name === n;
+
+      // idle channels (continuous; actions add on top)
+      const breath = 0.5 + 0.5 * Math.sin(TAU * t / 5);
+      let lift = 0.0055 * breath;
+      let tilt = 0.006 * Math.sin(TAU * t / 7.3);
+      let aura = 0.16 + 0.12 * Math.sin(TAU * t / 6);
+      let eye = 0.22 + 0.08 * Math.sin(t * 1.3);
+      let lid = blinkT >= 0 ? Math.sin(Math.PI * clamp01(blinkT / 0.18)) : 0;
+      let reveal = 1;
+
+      if (ent) {
+        // empty-hat-first reveal, energy gathers at the opening, rabbit springs up, cards spiral out, eyes flare
+        reveal = et < 0.35 ? lerp(0, 0.3, E.out(seg(et, 0, 0.35))) : et < 0.8 ? 0.3 : lerp(0.3, 1, E.out(seg(et, 0.8, 1.25)));
+        lift += et < 0.8 ? -0.05 : -0.05 * (1 - E.back(seg(et, 0.8, 1.25)));
+        aura += env(et, 0.35, 0.8, 1.1, 1.6) * 0.8;
+        eye += env(et, 2.15, 2.4, 2.5, 3.0) * 1.4;
+        if (et > 0.35 && et < 1.2 && Math.random() < 0.5) {
+          const [hx, hy] = rig.hatOpening;
+          sparks.push({ x: hx + rand(-160, 160), y: hy + rand(-10, 20), vx: rand(-30, 30), vy: rand(-140, -60), life: 0, max: rand(.5, 1.2), size: rand(12, 26), color: [1, .3, .15] });
+        }
+      }
+      if (is('glare')) {
+        const g = env(at, 0, 0.5, 1.6, 2.5);
+        lift -= 0.012 * g; lid = Math.max(lid, 0.36 * g); eye += 1.2 * g; aura += 0.4 * g;
+      }
+      if (is('cardTrick')) {
+        const c = A.cards.find(k => k.n === action.card);
+        tilt += (c.cx < 627 ? -1 : 1) * 0.03 * env(at, 0, 0.7, 3.1, 4.0);
+      }
+
+      gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      // base
+      const B = progs.base; gl.useProgram(B.p);
+      gl.blendFunc(gl.ONE, gl.ZERO);
+      gl.bindTexture(gl.TEXTURE_2D, tex['base.webp']);
+      gl.uniform1f(B.u.lift, lift); gl.uniform1f(B.u.tilt, tilt); gl.uniform1f(B.u.brim, rig.brimY / SIZE);
+      gl.uniform1f(B.u.aura, aura); gl.uniform1f(B.u.reveal, reveal); gl.uniform1f(B.u.time, t);
+      gl.uniform2f(B.u.neck, rig.neck[0] / SIZE, rig.neck[1] / SIZE);
+      gl.uniform4f(B.u.body, rig.body.cx / SIZE, rig.body.cy / SIZE, rig.body.rx / SIZE, rig.body.ry / SIZE);
+      quad([0, 0, SIZE, SIZE], [0, 0], 0, 0, 0, 1);
+
+      // eyes ride the same head motion as the warp (approximately: they sit near the body centre)
+      if (reveal > 0.7) {
+        const headDy = -lift * SIZE * 0.92, headRot = tilt;
+        for (const side of ['l', 'r']) {
+          const e = m.eyes[side], box = [e.x, e.y, e.w, e.h], piv = rig.neck;
+          sprite(e.glow, box, piv, { dy: headDy, ang: headRot, alpha: clamp01(eye), boost: 1.4, add: true });
+          if (lid > 0.001) sprite(e.lid, box, piv, { dy: headDy, ang: headRot, wipe: lerp(-0.06, 1.06, lid) });
+        }
+      }
+
+      // cards
+      for (const c of A.cards) {
+        let k = 1, dx = 0, dy = 0, ang = 0, sc = 1, alpha = 1, dissolve = -1;
+        dy = Math.sin(TAU * t / c.period + c.phase) * 15;
+        ang = Math.sin(TAU * t / c.rotPeriod + c.phase) * 3.2 * Math.PI / 180;
+        if (ent) {
+          const i = A.cards.indexOf(c), p = E.out(seg(et, 1.0 + i * 0.1, 1.5 + i * 0.1));
+          const [hx, hy] = rig.hatOpening;
+          const spin = (1 - p) * Math.PI * 1.2 * (c.cx < 627 ? -1 : 1);
+          const ox = hx - c.cx, oy = hy - c.cy;   // start inside the hat opening, spiral out to home
+          dx = (ox * Math.cos(spin) - oy * Math.sin(spin)) * (1 - p) + dx * p;
+          dy = (ox * Math.sin(spin) + oy * Math.cos(spin)) * (1 - p) + dy * p;
+          sc = lerp(0.25, 1, p); alpha = clamp01(p * 3); ang += (1 - p) * 4; k = p;
+          if (p <= 0) continue;
+        }
+        if (is('cardTrick') && action.card === c.n) {
+          // pulled toward the paw on its side, spun, dissolved, brought back, sent home
+          const paw = c.cx < 627 ? [430, 640] : [830, 650];
+          const go = E.inOut(seg(at, 0.7, 1.5)) * (1 - E.inOut(seg(at, 3.1, 4.0)));
+          dx = lerp(dx, paw[0] - c.cx, go); dy = lerp(dy, paw[1] - c.cy, go);
+          sc = lerp(1, 1.12, go);
+          ang += E.inOut(seg(at, 1.5, 3.1)) * TAU;
+          dissolve = at < 2.2 ? lerp(-0.1, 1.1, E.in(seg(at, 1.5, 2.2))) : lerp(1.1, -0.1, E.out(seg(at, 2.2, 3.1)));
+          if (at > 1.9 && at < 2.3 && Math.random() < 0.7) {
+            sparks.push({ x: c.cx + dx + rand(-50, 50), y: c.cy + dy + rand(-60, 60), vx: rand(-90, 90), vy: rand(-120, 20), life: 0, max: rand(.5, 1), size: rand(14, 28), color: CARD_COLORS[c.n] });
+          }
+        }
+        const pulse = 0.32 + 0.16 * Math.sin(TAU * t / c.glowPeriod + c.phase);
+        glow(c.cx + dx, c.cy + dy, 150 * sc, CARD_COLORS[c.n], pulse * k * (dissolve > 0 ? 1 - dissolve * 0.6 : 1));
+        sprite(c.file, [c.x, c.y, c.w, c.h], [c.cx, c.cy], { dx, dy, ang, sc, alpha, dissolve, edge: CARD_COLORS[c.n] });
+      }
+
+      // sparks
+      for (const s of sparks) {
+        const f = Math.sin(Math.PI * clamp01(s.life / s.max));
+        glow(s.x, s.y, s.size, s.color, 0.55 * f);
+      }
+    }
+
+    function stats() {
+      if (!frames.length) return null;
+      const a = frames.slice().sort((x, y) => x - y);
+      const avg = a.reduce((s, x) => s + x, 0) / a.length;
+      return { frames: a.length, avgMs: +avg.toFixed(2), fps: +(1000 / avg).toFixed(1), p95Ms: +a[Math.floor(a.length * 0.95)].toFixed(2), maxMs: +a[a.length - 1].toFixed(2), px: canvas.width };
+    }
+
+    function destroy() {
+      if (destroyed) return;
+      destroyed = true; cancelAnimationFrame(raf); live.delete(api);
+      api._io && api._io.disconnect();
+      if (gl) { const ext = gl.getExtension('WEBGL_lose_context'); ext && ext.loseContext(); }
+    }
+    return api;
+  }
+
+  window.MascotRig = {
+    create,
+    live,
+    actions: Object.keys(ACTIONS),
+    missing: MISSING,
+    playAll: name => [...live].forEach(r => r.play(name)),
+    entranceAll: () => [...live].forEach(r => r.entrance())
+  };
+})();

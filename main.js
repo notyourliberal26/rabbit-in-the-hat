@@ -92,6 +92,8 @@ ipcMain.handle('app:mascot', () => {
   const f = MASCOT_FILES.find(n => fs.existsSync(path.join(__dirname, 'assets', n)));
   return f ? '../assets/' + f : null;
 });
+// Dev-only tools (mascot action panel) are on when running from source, off in a packed build.
+ipcMain.handle('app:dev', () => !app.isPackaged);
 // Keep the display awake while a game is on screen.
 let awakeId = null;
 ipcMain.handle('app:awake', (_e, on) => {

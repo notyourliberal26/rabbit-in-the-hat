@@ -7,5 +7,6 @@ contextBridge.exposeInMainWorld('hat', {
   card: name => ipcRenderer.invoke('scry:named', name),
   fullscreen: () => ipcRenderer.invoke('app:fullscreen'),
   mascot: () => ipcRenderer.invoke('app:mascot'),
-  awake: on => ipcRenderer.invoke('app:awake', on)
+  awake: on => ipcRenderer.invoke('app:awake', on),
+  dev: () => ipcRenderer.invoke('app:dev')
 });

@@ -1,0 +1,212 @@
+{
+ "size": [
+  1254,
+  1254
+ ],
+ "source": "tools/mascot-src/master.png",
+ "cards": {
+  "white": {
+   "file": "card-white.webp",
+   "x": 132,
+   "y": 153,
+   "w": 205,
+   "h": 227,
+   "cx": 235.5,
+   "cy": 266.2,
+   "angle": -22.7,
+   "quad": [
+    [
+     141,
+     215
+    ],
+    [
+     265,
+     162
+    ],
+    [
+     328,
+     317
+    ],
+    [
+     208,
+     371
+    ]
+   ]
+  },
+  "blue": {
+   "file": "card-blue.webp",
+   "x": 62,
+   "y": 425,
+   "w": 217,
+   "h": 241,
+   "cx": 172.0,
+   "cy": 544.2,
+   "angle": -27.2,
+   "quad": [
+    [
+     71,
+     493
+    ],
+    [
+     190,
+     434
+    ],
+    [
+     270,
+     593
+    ],
+    [
+     157,
+     657
+    ]
+   ]
+  },
+  "skull": {
+   "file": "card-skull.webp",
+   "x": 829,
+   "y": 31,
+   "w": 228,
+   "h": 236,
+   "cx": 944.2,
+   "cy": 150.5,
+   "angle": 19.3,
+   "quad": [
+    [
+     898,
+     40
+    ],
+    [
+     1048,
+     97
+    ],
+    [
+     993,
+     258
+    ],
+    [
+     838,
+     207
+    ]
+   ]
+  },
+  "green": {
+   "file": "card-green.webp",
+   "x": 962,
+   "y": 514,
+   "w": 219,
+   "h": 217,
+   "cx": 1071.0,
+   "cy": 619.5,
+   "angle": 29.0,
+   "quad": [
+    [
+     1048,
+     523
+    ],
+    [
+     1172,
+     575
+    ],
+    [
+     1093,
+     722
+    ],
+    [
+     971,
+     658
+    ]
+   ]
+  },
+  "red": {
+   "file": "card-red.webp",
+   "x": 1004,
+   "y": 749,
+   "w": 236,
+   "h": 255,
+   "cx": 1121.8,
+   "cy": 876.5,
+   "angle": 29.0,
+   "quad": [
+    [
+     1106,
+     758
+    ],
+    [
+     1231,
+     826
+    ],
+    [
+     1137,
+     995
+    ],
+    [
+     1013,
+     927
+    ]
+   ]
+  }
+ },
+ "eyes": {
+  "l": {
+   "glow": "eye-l-glow.webp",
+   "lid": "eye-l-lid.webp",
+   "x": 513,
+   "y": 573,
+   "w": 96,
+   "h": 117
+  },
+  "r": {
+   "glow": "eye-r-glow.webp",
+   "lid": "eye-r-lid.webp",
+   "x": 723,
+   "y": 634,
+   "w": 74,
+   "h": 78
+  }
+ },
+ "layers": [
+  {
+   "id": "base",
+   "file": "base.webp",
+   "z": 0,
+   "note": "master minus cards; breathing / head warp applied in shader"
+  },
+  {
+   "id": "eyes",
+   "z": 10,
+   "note": "glow (additive) then lid (alpha, top-down wipe) per eye"
+  },
+  {
+   "id": "cards",
+   "z": 20,
+   "note": "five cards, pivot at cx/cy"
+  }
+ ],
+ "rig": {
+  "brimY": 770,
+  "body": {
+   "cx": 600,
+   "cy": 470,
+   "rx": 380,
+   "ry": 380
+  },
+  "neck": [
+   650,
+   720
+  ],
+  "hatOpening": [
+   640,
+   790
+  ]
+ },
+ "missing": [
+  "rabbit separated from the big hat (with the hidden body painted in) - needed for a true emergence entrance",
+  "empty big hat opening / interior",
+  "wearable top hat as its own layer, plus the head and ears painted underneath it",
+  "left and right paws/arms on their own, in grip, lift and toss poses",
+  "ears as separate layers (floppy ear bend)",
+  "mouth variants: neutral, confused, yawn, glare",
+  "closed and half-closed eyelid drawings (current blink is a socket-colored cover)",
+  "baby rabbit (body, ears, paws) for the hat surprise"
+ ]
+}

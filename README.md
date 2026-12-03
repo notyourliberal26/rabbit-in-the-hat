@@ -28,10 +28,16 @@ Makes `dist\Rabbit in the Hat-win32-x64\Rabbit in the Hat.exe`; copy that folder
 
 ## Mascot
 
-The mascot shows on the home screen, in the middle of the table and on the first-player / winner screens.
-Drop an animated version into `assets/` and it is used instead of the still `mascot.webp`, first match wins:
-`mascot.webm`, `mascot.mp4`, `mascot.gif`, `mascot-animated.webp`. Videos loop muted. A transparent or black
-background works best. Then run `npm run icon` only if the still image changes.
+The mascot shows on the home screen, in the middle of the table, on the first-player / winner screens and on
+empty lists. It is a live WebGL rig (`renderer/mascot.js`) built from layers cut out of the approved master
+art: it breathes, blinks, floats its five cards, plays an entrance, and every 20–45 s does a glare or a card
+trick. See [docs/mascot.md](docs/mascot.md) for the layers, the art still missing, and how to add moves.
+
+- Running from source, **Ctrl+Shift+M** opens a dev panel: play any move, replay the entrance, frame stats,
+  and switch motion between auto / full / gentle / still (saved in settings).
+- With Windows "Animation effects" off (prefers-reduced-motion) the mascot goes gentle: breathing, blinks and
+  card float only. Set motion to `full` in the dev panel to override.
+- A finished video still wins: drop `mascot.webm` or `mascot.mp4` into `assets/` and it plays instead of the rig.
 
 ## Other scripts
 

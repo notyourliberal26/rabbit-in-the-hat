@@ -1,0 +1,8 @@
+{
+  "_note": "Outer corners of each mana card's bright rim in master.png pixels (1254x1254), clockwise from the card's own top-left. Measured by hand on 3x zooms with a 10 px grid.",
+  "white": [[141, 215], [265, 162], [328, 317], [208, 371]],
+  "blue": [[71, 493], [190, 434], [270, 593], [157, 657]],
+  "skull": [[898, 40], [1048, 97], [993, 258], [838, 207]],
+  "green": [[1048, 523], [1172, 575], [1093, 722], [971, 658]],
+  "red": [[1106, 758], [1231, 826], [1137, 995], [1013, 927]]
+}
