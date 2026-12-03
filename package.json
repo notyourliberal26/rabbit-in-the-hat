@@ -1,0 +1,17 @@
+{
+  "name": "rabbit-in-the-hat",
+  "productName": "Rabbit in the Hat",
+  "version": "0.1.0",
+  "description": "Commander Night table app: life, commander damage, turns, roster and stats",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "icon": "electron tools/make-icon.js",
+    "pack": "electron-packager . \"Rabbit in the Hat\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=assets/icon.ico --ignore=^/dist --ignore=^/tools"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "^38.0.0"
+  }
+}

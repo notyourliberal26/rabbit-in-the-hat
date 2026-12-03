@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https://cards.scryfall.io https://*.scryfall.io; style-src 'self' 'unsafe-inline'; font-src 'self'">
+<title>Rabbit in the Hat</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <section id="home" class="screen active">
+    <div class="home-wrap">
+      <img class="home-logo" src="logo.svg" alt="">
+      <h1 class="brand">Rabbit in the Hat</h1>
+      <p class="tagline">Commander Night. Pull a game out of the hat.</p>
+      <div class="home-buttons">
+        <button class="big gold" data-go="setup">New game</button>
+        <button class="big" id="resume-btn" hidden>Resume game</button>
+        <button class="big" data-go="roster">Roster &amp; decks</button>
+        <button class="big" data-go="stats">Night stats</button>
+        <button class="big" data-action="lookup">Card lookup</button>
+      </div>
+      <p class="hint">F11 or <button class="link" data-action="fullscreen">tap here</button> for full screen</p>
+    </div>
+  </section>
+
+  <section id="setup" class="screen">
+    <header class="bar">
+      <button class="back" data-go="home">‹ Back</button>
+      <h2>New game</h2>
+      <span></span>
+    </header>
+    <div class="setup-body">
+      <div class="setup-opts">
+        <div class="opt">
+          <label>Players</label>
+          <div class="chips" id="count-chips"></div>
+        </div>
+        <div class="opt">
+          <label>Starting life</label>
+          <div class="chips" id="life-chips"></div>
+        </div>
+        <div class="opt">
+          <label>Turn timer</label>
+          <div class="chips" id="timer-chips"></div>
+        </div>
+        <p class="hint">Tap a seat to put someone in it. Seats match where people sit around the laptop.</p>
+        <button class="big gold" id="start-btn">Start game</button>
+      </div>
+      <div class="seatmap-wrap">
+        <div id="seatmap"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="table" class="screen"></section>
+
+  <section id="roster" class="screen">
+    <header class="bar">
+      <button class="back" data-go="home">‹ Back</button>
+      <h2>Roster &amp; decks</h2>
+      <button class="pill gold" id="add-player-btn">+ Player</button>
+    </header>
+    <div class="scroll" id="roster-list"></div>
+  </section>
+
+  <section id="stats" class="screen">
+    <header class="bar">
+      <button class="back" data-go="home">‹ Back</button>
+      <h2>Night stats</h2>
+      <div class="chips small" id="stats-range"></div>
+    </header>
+    <div class="scroll" id="stats-body"></div>
+  </section>
+
+</div>
+<div id="modal-root"></div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

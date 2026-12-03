@@ -1,0 +1,921 @@
+'use strict';
+/* Rabbit in the Hat — Commander Night table app (renderer). */
+
+// ---------- storage (Electron bridge, with a localStorage fallback for plain-browser previews) ----------
+const store = window.hat || {
+  get: async n => JSON.parse(localStorage.getItem('rith-' + n) || 'null'),
+  set: async (n, v) => (v === null ? localStorage.removeItem('rith-' + n) : localStorage.setItem('rith-' + n, JSON.stringify(v)), true),
+  autocomplete: async q => (await (await fetch('https://api.scryfall.com/cards/autocomplete?q=' + encodeURIComponent(q))).json()).data || [],
+  card: async n => { const r = await (await fetch('https://api.scryfall.com/cards/named?fuzzy=' + encodeURIComponent(n))).json(); return r.object === 'error' ? { error: r.details } : r; },
+  fullscreen: async () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())
+};
+
+const COLORS = ['#ffb0d6', '#b9a6ff', '#ffd877', '#9be37b', '#7cc8ff', '#ff9f5a', '#ff6b84', '#5fe0c8', '#e7a6ff', '#c9d16a'];
+const uid = () => Math.random().toString(36).slice(2, 10);
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style' && typeof v === 'object') for (const [sk, sv] of Object.entries(v)) sk.startsWith('--') ? el.style.setProperty(sk, sv) : (el.style[sk] = sv);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'html') el.innerHTML = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k.nodeType ? k : String(k));
+  return el;
+}
+
+function fmtDur(ms, long) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  if (long) return hh ? `${hh}h ${mm}m` : `${mm}m`;
+  return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0');
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+// Press-and-hold repeats, for life buttons and counters. One handler per finger.
+function holdable(el, fn) {
+  let t1, t2;
+  const stop = () => { clearTimeout(t1); clearInterval(t2); };
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    el.setPointerCapture?.(e.pointerId);
+    fn(1);
+    let n = 0;
+    t1 = setTimeout(() => { t2 = setInterval(() => fn(++n > 8 ? 5 : 1), 140); }, 450);
+  });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => el.addEventListener(ev, stop));
+  el.addEventListener('contextmenu', e => e.preventDefault());
+}
+
+const pips = colors => h('span', { class: 'pips' }, (colors && colors.length ? colors : ['C']).map(c => h('i', { class: 'pip ' + c })));
+
+// ---------- data ----------
+let roster = { players: [] };
+let games = [];
+let game = null;
+let settings = { life: 40, timer: 0, count: 4 };
+
+const findPlayer = id => roster.players.find(p => p.id === id);
+const findDeck = (p, id) => p && p.decks.find(d => d.id === id);
+const saveRoster = () => store.set('roster', roster);
+const saveGames = () => store.set('games', games);
+const saveSettings = () => store.set('settings', settings);
+let saveGameTimer;
+function saveGame() { clearTimeout(saveGameTimer); saveGameTimer = setTimeout(() => store.set('current', game), 250); }
+
+// ---------- screens ----------
+function go(name) {
+  $$('.screen').forEach(s => s.classList.toggle('active', s.id === name));
+  if (name === 'home') renderHome();
+  if (name === 'setup') renderSetup();
+  if (name === 'roster') renderRoster();
+  if (name === 'stats') renderStats();
+}
+document.addEventListener('click', e => {
+  const g = e.target.closest('[data-go]');
+  if (g) go(g.dataset.go);
+  const a = e.target.closest('[data-action]');
+  if (a && a.dataset.action === 'lookup') openLookup();
+  if (a && a.dataset.action === 'fullscreen') store.fullscreen();
+});
+document.addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.preventDefault(); });
+
+function renderHome() {
+  const r = $('#resume-btn');
+  r.hidden = !game;
+  if (game) r.textContent = 'Resume game · ' + game.seats.map(s => s.name).join(', ');
+}
+$('#resume-btn').addEventListener('click', () => { if (game) openTable(); });
+
+// ---------- modals ----------
+function modal({ title, body, actions = [], wide, rot = 0, onClose, closable = true }) {
+  const root = $('#modal-root');
+  const box = h('div', { class: 'modal' + (wide ? ' wide' : '') });
+  const setRot = r => {
+    box.style.transform = r ? `rotate(${r}deg)` : '';
+    box.style.width = r % 180 ? 'min(640px, 92vh)' : '';
+    box.style.maxHeight = r % 180 ? '92vw' : '';
+  };
+  let curRot = rot;
+  setRot(curRot);
+  const close = () => {
+    back.remove(); onClose && onClose();
+    // a knockout that came due while this was open gets asked now
+    if (game) setTimeout(() => game && game.seats.forEach((_, i) => scheduleKoCheck(i)), 200);
+  };
+  const head = h('div', { class: 'modal-head' }, h('h3', null, title || ''),
+    h('button', { title: 'Turn around', onclick: () => setRot(curRot = (curRot + 180) % 360) }, '⟲'),
+    closable ? h('button', { onclick: close }, '✕') : null);
+  const bodyEl = h('div', { class: 'modal-body' }, body);
+  const acts = actions.length ? h('div', { class: 'modal-actions' }, actions.map(a =>
+    h('button', { class: 'big ' + (a.cls || ''), onclick: () => { if (a.fn && a.fn() === false) return; if (!a.keep) close(); } }, a.label))) : null;
+  box.append(head, bodyEl, acts || '');
+  const back = h('div', { class: 'modal-back', onpointerdown: e => { if (e.target === back && closable) close(); } }, box);
+  root.append(back);
+  return { close, body: bodyEl, box, setTitle: t => (head.firstChild.textContent = t) };
+}
+const anyModal = () => $('#modal-root').children.length > 0;
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && anyModal()) $('#modal-root').lastElementChild.remove();
+});
+
+function confirmBox(title, text, yesLabel, fn, cls = 'danger') {
+  modal({ title, body: h('p', { style: { fontSize: '20px' } }, text), actions: [{ label: 'Cancel' }, { label: yesLabel, cls, fn }] });
+}
+
+// ---------- table geometry ----------
+// Seats go clockwise as seen from above: top row left→right, right end, bottom row right→left, left end.
+function geometry(n) {
+  const g = { 3: [1, 2, 0, 0], 4: [2, 2, 0, 0], 5: [2, 3, 0, 0], 6: [3, 3, 0, 0], 7: [3, 3, 0, 1], 8: [3, 3, 1, 1] }[n];
+  const [top, bottom, left, right] = g;
+  const seats = [];
+  for (let i = 0; i < top; i++) seats.push({ zone: 'top', i, rot: 180 });
+  if (right) seats.push({ zone: 'right', i: 0, rot: 270 });
+  for (let i = bottom - 1; i >= 0; i--) seats.push({ zone: 'bottom', i, rot: 0 });
+  if (left) seats.push({ zone: 'left', i: 0, rot: 90 });
+  return { top, bottom, left, right, seats };
+}
+
+// Builds the grid; cell(seatIndex, rot) makes each seat's element, hub is the middle strip.
+function buildTable(n, cell, hub, hubSize = '78px') {
+  const g = geometry(n);
+  const cols = [g.left ? '21%' : null, '1fr', g.right ? '21%' : null].filter(Boolean).join(' ');
+  const tbl = h('div', { class: 'tbl', style: { gridTemplateColumns: cols } });
+  const topRow = h('div', { class: 'row' }), botRow = h('div', { class: 'row' });
+  const slots = { top: [], bottom: [] };
+  g.seats.forEach((s, si) => {
+    const el = cell(si, s.rot);
+    if (s.zone === 'top' || s.zone === 'bottom') slots[s.zone][s.i] = el;
+    else s.el = el;
+  });
+  slots.top.forEach(e => topRow.append(e));
+  slots.bottom.forEach(e => botRow.append(e));
+  const leftSeat = g.seats.find(s => s.zone === 'left');
+  const rightSeat = g.seats.find(s => s.zone === 'right');
+  if (leftSeat) tbl.append(h('div', { class: 'end seat-wrap', style: { display: 'grid' } }, leftSeat.el));
+  tbl.append(h('div', { class: 'center', style: { gridTemplateRows: `1fr ${hubSize} 1fr` } }, topRow, hub, botRow));
+  if (rightSeat) tbl.append(h('div', { class: 'end seat-wrap', style: { display: 'grid' } }, rightSeat.el));
+  return tbl;
+}
+
+// ---------- setup ----------
+let setupSeats = [];
+function renderSetup() {
+  const count = settings.count;
+  setupSeats.length = Math.max(setupSeats.length, 8);
+  const chipRow = (id, items, cur, fn) => {
+    const el = $(id); el.innerHTML = '';
+    items.forEach(([v, label]) => el.append(h('button', { class: 'chip' + (v === cur ? ' on' : ''), onclick: () => { fn(v); saveSettings(); renderSetup(); } }, label)));
+  };
+  chipRow('#count-chips', [3, 4, 5, 6, 7, 8].map(v => [v, v]), count, v => (settings.count = v));
+  chipRow('#life-chips', [[20, '20'], [30, '30'], [40, '40']], settings.life, v => (settings.life = v));
+  chipRow('#timer-chips', [[0, 'Off'], [120, '2 min'], [180, '3 min'], [300, '5 min']], settings.timer, v => (settings.timer = v));
+
+  const map = $('#seatmap'); map.innerHTML = '';
+  const laptop = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--faint)', fontSize: '18px', border: '2px dashed var(--line)', borderRadius: '14px' } }, '💻 laptop');
+  map.append(buildTable(count, (si, rot) => {
+    const s = setupSeats[si];
+    const p = s && findPlayer(s.playerId);
+    const d = p && findDeck(p, s.deckId);
+    const slot = h('button', { class: 'slot' + (p ? ' filled' : ''), onclick: () => pickSeat(si),
+      style: { borderColor: p ? p.color : '', backgroundImage: d && d.art ? `url("${d.art}")` : '' } },
+      p ? [h('div', { class: 'sname', style: { color: p.color } }, p.name), h('div', { class: 'sdeck' }, d ? d.commander : 'no deck picked')]
+        : [h('div', { class: 'splus' }, '+'), h('div', { class: 'sdeck', style: { color: 'var(--faint)' } }, 'Seat ' + (si + 1))]);
+    const wrap = h('div', { class: 'seat r' + rot }, h('div', { class: 'panel', style: { background: 'none', border: 0, display: 'block' } }, slot));
+    return wrap;
+  }, laptop, '56px'));
+}
+
+function pickSeat(si) {
+  const taken = new Set(setupSeats.filter((s, i) => s && i !== si && i < settings.count).map(s => s.playerId));
+  const m = modal({ title: 'Seat ' + (si + 1) + ': who sits here?', wide: true, body: h('div') });
+  const showPlayers = () => {
+    m.setTitle('Seat ' + (si + 1) + ': who sits here?');
+    const grid = h('div', { class: 'pick-grid' });
+    roster.players.forEach(p => grid.append(h('button', {
+      class: 'pick', disabled: taken.has(p.id), style: { borderLeft: `8px solid ${p.color}` },
+      onclick: () => showDecks(p)
+    }, p.name, h('small', null, p.decks.length + (p.decks.length === 1 ? ' deck' : ' decks')))));
+    grid.append(h('button', { class: 'pick add', onclick: () => editPlayer(null, p => { m.close(); setupSeats[si] = { playerId: p.id }; pickSeat(si); }) }, '+ New player'));
+    m.body.replaceChildren(grid, setupSeats[si] ? h('div', { class: 'modal-actions', style: { padding: '16px 0 0' } },
+      h('button', { class: 'big danger', onclick: () => { setupSeats[si] = null; m.close(); renderSetup(); } }, 'Empty this seat')) : '');
+  };
+  const showDecks = p => {
+    m.setTitle(p.name + ': which deck?');
+    const grid = h('div', { class: 'pick-grid' });
+    p.decks.forEach(d => grid.append(h('button', {
+      class: 'pick art', style: { backgroundImage: d.art ? `url("${d.art}")` : '' },
+      onclick: () => { setupSeats[si] = { playerId: p.id, deckId: d.id }; m.close(); renderSetup(); }
+    }, h('span', null, d.nick || d.commander), h('small', null, d.nick ? d.commander + ' ' : '', pips(d.colors)))));
+    grid.append(h('button', { class: 'pick add', onclick: () => editDeck(p, null, d => { setupSeats[si] = { playerId: p.id, deckId: d.id }; m.close(); renderSetup(); }) }, '+ New deck'));
+    grid.append(h('button', { class: 'pick', onclick: () => { setupSeats[si] = { playerId: p.id, deckId: null }; m.close(); renderSetup(); } }, 'Borrowed / other', h('small', null, 'no deck tracked')));
+    m.body.replaceChildren(h('button', { class: 'back', onclick: showPlayers }, '‹ Players'), grid);
+  };
+  const cur = setupSeats[si] && findPlayer(setupSeats[si].playerId);
+  cur && !setupSeats[si].deckId ? showDecks(cur) : showPlayers();
+}
+
+$('#start-btn').addEventListener('click', () => {
+  const n = settings.count;
+  const seats = setupSeats.slice(0, n);
+  const missing = seats.findIndex(s => !s || !findPlayer(s.playerId));
+  if (missing >= 0) { toast('Seat ' + (missing + 1) + ' is empty'); return; }
+  const start = () => newGame(seats);
+  if (game) confirmBox('Replace the game in progress?', 'The unfinished game will be thrown away.', 'Start new game', start);
+  else start();
+});
+
+function newGame(seats) {
+  const n = seats.length;
+  game = {
+    id: uid(), createdAt: Date.now(), startedAt: null, startLife: settings.life, timerLimit: settings.timer,
+    turn: -1, firstSeat: -1, round: 1, turnStartedAt: null, pausedAt: null, pausedTotal: 0, monarch: null, outCount: 0,
+    seats: seats.map(s => {
+      const p = findPlayer(s.playerId), d = findDeck(p, s.deckId);
+      return {
+        playerId: p.id, name: p.name, color: p.color, deckId: d ? d.id : null,
+        commander: d ? d.commander : '', art: d ? d.art : '', colors: d ? d.colors : [],
+        life: settings.life, poison: 0, cmd: Array(n).fill(0), energy: 0, exp: 0,
+        out: false, outRound: null, outHow: null, outBy: null, outOrder: null, turns: 0, turnMs: 0, ack: false
+      };
+    })
+  };
+  undoStack = [];
+  saveGame();
+  openTable();
+  setTimeout(chooseFirst, 300);
+}
+
+// ---------- live table ----------
+let undoStack = [], lastUndoKey = '', lastUndoAt = 0;
+function pushUndo(key) {
+  const now = Date.now();
+  if (key === lastUndoKey && now - lastUndoAt < 2500) { lastUndoAt = now; return; }
+  lastUndoKey = key; lastUndoAt = now;
+  undoStack.push(JSON.stringify(game));
+  if (undoStack.length > 60) undoStack.shift();
+}
+function undo() {
+  const snap = undoStack.pop();
+  if (!snap) { toast('Nothing to undo'); return; }
+  const keepClock = { turnStartedAt: game.turnStartedAt, pausedAt: game.pausedAt, pausedTotal: game.pausedTotal };
+  const prev = JSON.parse(snap);
+  if (prev.turn === game.turn) Object.assign(prev, keepClock);
+  game = prev; lastUndoKey = '';
+  saveGame(); openTable(); toast('Undone');
+}
+
+const seatEls = [];
+const drawers = [];
+let deltaState = [];
+let pickMode = false;
+
+function seatRot(si) { return geometry(game.seats.length).seats[si].rot; }
+
+function openTable() {
+  $$('.screen').forEach(s => s.classList.toggle('active', s.id === 'table'));
+  const n = game.seats.length;
+  seatEls.length = 0; drawers.length = n; drawers.fill(null);
+  deltaState = game.seats.map(() => ({ sum: 0, t: null }));
+  const hub = buildHub();
+  const tbl = buildTable(n, (si, rot) => {
+    const panel = buildPanel(si);
+    seatEls[si] = panel;
+    return h('div', { class: 'seat r' + rot }, panel);
+  }, hub);
+  $('#table').replaceChildren(tbl);
+  game.seats.forEach((_, si) => renderPanel(si));
+  renderHub();
+}
+
+function buildPanel(si) {
+  const s = game.seats[si];
+  const panel = h('div', { class: 'panel', style: { '--pc': s.color } });
+  const minus = h('button', { class: 'tap minus' }, '−');
+  const plus = h('button', { class: 'tap plus' }, '+');
+  holdable(minus, k => changeLife(si, -k));
+  holdable(plus, k => changeLife(si, +k));
+  panel.append(
+    h('div', { class: 'art', style: { backgroundImage: s.art ? `url("${s.art}")` : '' } }),
+    h('div', { class: 'p-head' }, h('span', { class: 'p-name' }, s.name), h('span', { class: 'p-cmd' }, s.commander), h('span', { class: 'p-flags' })),
+    h('div', { class: 'p-life' }, minus, plus, h('div', { class: 'life-num' }), h('div', { class: 'delta' })),
+    h('div', { class: 'p-foot' },
+      h('button', { class: 'cmd-btn', onclick: () => openDrawer(si, 'cmd') }, 'Cmdr', h('span', { class: 'badge' })),
+      h('button', { class: 'poi-btn', onclick: () => openDrawer(si, 'poison') }, 'Poison', h('span', { class: 'badge' })),
+      h('button', { onclick: () => openDrawer(si, 'more') }, 'More'),
+      h('span', { class: 'grow' }),
+      h('button', { class: 'done-btn', onclick: () => passTurn() }, 'Done ▸'))
+  );
+  return panel;
+}
+
+function renderPanel(si) {
+  const s = game.seats[si], p = seatEls[si];
+  if (!p) return;
+  const lethal = isLethal(s);
+  p.classList.toggle('active', game.turn === si);
+  p.classList.toggle('out', s.out);
+  const ln = $('.life-num', p);
+  ln.textContent = s.life;
+  ln.classList.toggle('low', s.life <= 10 && s.life > 0);
+  ln.classList.toggle('dead', s.life <= 0);
+  const maxCmd = Math.max(...s.cmd);
+  const cb = $('.cmd-btn .badge', p);
+  cb.textContent = s.cmd.some(x => x) ? ' ' + maxCmd : '';
+  cb.classList.toggle('hot', maxCmd >= 15);
+  const pb = $('.poi-btn .badge', p);
+  pb.textContent = s.poison ? ' ' + s.poison : '';
+  pb.classList.toggle('hot', s.poison >= 7);
+  $('.p-flags', p).textContent = (game.monarch === si ? '👑' : '') + (lethal && !s.out ? '💀' : '');
+  $('.done-btn', p).hidden = game.turn !== si;
+  $('.out-tag', p)?.remove();
+  if (s.out) {
+    const by = s.outBy != null ? game.seats[s.outBy]?.name : null;
+    p.append(h('div', { class: 'out-tag' }, h('b', null, 'OUT'), h('span', null, `round ${s.outRound}` + (by ? ` · by ${by}` : '') + (s.outHow ? ` · ${s.outHow}` : ''))));
+  }
+  $('.pick-tap', p)?.remove();
+  if (pickMode && !s.out) {
+    p.append(h('button', { class: 'pick-tap', style: { position: 'absolute', inset: 0, zIndex: 6, background: 'rgba(143,107,255,.25)', border: 0, fontSize: '28px', fontWeight: 700 },
+      onclick: () => { pickMode = false; startFirstTurn(si); } }, 'Tap: I go first'));
+  }
+  if (drawers[si]) renderDrawer(si);
+}
+
+function showDelta(si, d) {
+  const st = deltaState[si];
+  st.sum += d;
+  const el = $('.delta', seatEls[si]);
+  el.textContent = (st.sum > 0 ? '+' : '') + st.sum;
+  el.className = 'delta show ' + (st.sum < 0 ? 'neg' : 'pos');
+  if (st.sum === 0) el.classList.remove('show');
+  clearTimeout(st.t);
+  st.t = setTimeout(() => { st.sum = 0; el.classList.remove('show'); }, 1700);
+}
+
+function changeLife(si, d) {
+  const s = game.seats[si];
+  pushUndo(si + ':life');
+  s.life += d;
+  showDelta(si, d);
+  afterChange(si);
+}
+
+function afterChange(si) {
+  const s = game.seats[si];
+  if (!isLethal(s)) s.ack = false;
+  renderPanel(si);
+  saveGame();
+  scheduleKoCheck(si);
+}
+
+const isLethal = s => s.life <= 0 || s.poison >= 10 || s.cmd.some(x => x >= 21);
+const koTimers = [];
+function scheduleKoCheck(si) {
+  clearTimeout(koTimers[si]);
+  koTimers[si] = setTimeout(() => {
+    const s = game && game.seats[si];
+    if (!s || s.out || s.ack || !isLethal(s) || anyModal()) return;
+    askKnockout(si);
+  }, 1400);
+}
+
+function askKnockout(si) {
+  const s = game.seats[si];
+  const cmdFrom = s.cmd.findIndex(x => x >= 21);
+  const how = cmdFrom >= 0 ? 'commander damage' : s.poison >= 10 ? 'poison' : 'life';
+  let by = cmdFrom >= 0 ? cmdFrom : null;
+  const grid = h('div', { class: 'pick-grid' });
+  const draw = () => {
+    grid.replaceChildren(...game.seats.map((o, i) => i === si ? null : h('button', {
+      class: 'pick' + (by === i ? ' chosen' : ''), style: { borderLeft: `8px solid ${o.color}` }, disabled: o.out && by !== i,
+      onclick: () => { by = by === i ? null : i; draw(); }
+    }, o.name, h('small', null, o.commander))).filter(Boolean));
+  };
+  draw();
+  modal({
+    title: `${s.name} is out?`, rot: seatRot(si) % 180 ? 0 : seatRot(si), wide: true,
+    body: h('div', null, h('p', { style: { fontSize: '20px', marginTop: 0 } }, `Lethal ${how}. Who took them out? (optional)`), grid),
+    actions: [
+      { label: 'Not yet', fn: () => { s.ack = true; saveGame(); } },
+      { label: 'Knock out', cls: 'danger', fn: () => knockOut(si, how, by) }
+    ],
+    onClose: () => { if (!s.out) s.ack = true; }
+  });
+}
+
+function knockOut(si, how, by) {
+  pushUndo('ko' + si + Date.now());
+  const s = game.seats[si];
+  s.out = true; s.outHow = how; s.outBy = by; s.outRound = game.round; s.outOrder = ++game.outCount;
+  if (game.monarch === si) game.monarch = by;
+  drawers[si] = null; renderDrawerShell(si);
+  const alive = game.seats.filter(x => !x.out);
+  if (game.turn === si && alive.length > 1) passTurn(true);
+  game.seats.forEach((_, i) => renderPanel(i));
+  renderHub(); saveGame();
+  if (alive.length === 1) setTimeout(() => winnerShow(game.seats.indexOf(alive[0])), 400);
+}
+
+function revive(si) {
+  pushUndo('rv' + si + Date.now());
+  const s = game.seats[si];
+  s.out = false; s.outHow = s.outBy = s.outRound = s.outOrder = null; s.ack = isLethal(s);
+  game.outCount = Math.max(0, game.outCount - 1);
+  afterChange(si); renderHub();
+}
+
+// ---------- drawers (counters inside a panel) ----------
+function openDrawer(si, tab) { drawers[si] = tab; renderDrawerShell(si); }
+
+function renderDrawerShell(si) {
+  const p = seatEls[si];
+  $('.drawer', p)?.remove();
+  if (!drawers[si]) return;
+  p.append(h('div', { class: 'drawer' }));
+  renderDrawer(si);
+}
+
+function counterRow(label, color, get, set, hotAt) {
+  const val = h('div', { class: 'val' + (hotAt && get() >= hotAt ? ' hot' : '') }, get());
+  const minus = h('button', { class: 'm' }, '−'), plus = h('button', { class: 'p' }, '+');
+  holdable(minus, k => set(-k));
+  holdable(plus, k => set(+k));
+  return h('div', { class: 'ctr', style: { '--oc': color } }, h('div', { class: 'lbl' }, label), h('span', { class: 'spacer' }), minus, val, plus);
+}
+
+function renderDrawer(si) {
+  const s = game.seats[si], p = seatEls[si];
+  const d = $('.drawer', p);
+  if (!d) return;
+  const tab = drawers[si];
+  const tabs = [['cmd', 'Cmdr'], ['poison', 'Poison'], ['more', 'More']];
+  const body = h('div', { class: 'drawer-body cols' });
+  if (tab === 'cmd') {
+    game.seats.forEach((o, i) => {
+      if (i === si) return;
+      const row = counterRow(o.name, o.color, () => s.cmd[i], k => {
+        const next = Math.max(0, s.cmd[i] + k);
+        const real = next - s.cmd[i];
+        if (!real) return;
+        pushUndo(si + ':cmd' + i);
+        s.cmd[i] = next; s.life -= real; showDelta(si, -real); afterChange(si);
+      }, 21);
+      body.append(row);
+    });
+  } else if (tab === 'poison') {
+    body.append(counterRow('Poison', 'var(--slime)', () => s.poison, k => {
+      const next = Math.max(0, s.poison + k); if (next === s.poison) return;
+      pushUndo(si + ':poison'); s.poison = next; afterChange(si);
+    }, 10));
+  } else {
+    body.append(
+      counterRow('Energy', 'var(--gold)', () => s.energy, k => { pushUndo(si + ':en'); s.energy = Math.max(0, s.energy + k); afterChange(si); }),
+      counterRow('Experience', 'var(--violet)', () => s.exp, k => { pushUndo(si + ':xp'); s.exp = Math.max(0, s.exp + k); afterChange(si); }),
+      h('button', { class: 'wide', onclick: () => { pushUndo('mon'); game.monarch = game.monarch === si ? null : si; game.seats.forEach((_, i) => renderPanel(i)); saveGame(); } },
+        game.monarch === si ? '👑 Give up the crown' : '👑 Become the monarch'),
+      s.out ? h('button', { class: 'wide', onclick: () => revive(si) }, '↺ Bring back into the game')
+        : h('button', { class: 'wide', style: { color: 'var(--pink-deep)' }, onclick: () => { drawers[si] = null; renderDrawerShell(si); askKnockout(si); } }, '💀 Knock out / concede')
+    );
+  }
+  d.replaceChildren(
+    h('div', { class: 'drawer-head' },
+      h('div', { class: 'drawer-tabs' }, tabs.map(([k, l]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { drawers[si] = k; renderDrawer(si); } }, l))),
+      h('button', { onclick: () => { drawers[si] = null; renderDrawerShell(si); } }, '✕')),
+    tab === 'cmd' ? h('div', { class: 'hint', style: { margin: 0, fontSize: '14px' } }, s.name + ': damage taken from each commander (also comes off life)') : '',
+    body
+  );
+  // energy/xp/poison numbers live on the panel too
+  if (s.energy || s.exp) $('.p-flags', p).textContent += (s.energy ? ` ⚡${s.energy}` : '') + (s.exp ? ` ✧${s.exp}` : '');
+}
+
+// ---------- turns and clocks ----------
+function buildHub() {
+  return h('div', { class: 'hub' },
+    h('div', { class: 'hub-left' },
+      h('button', { onclick: openMenu, title: 'Menu' }, h('img', { src: 'logo.svg', alt: '' })),
+      h('button', { onclick: undo, title: 'Undo' }, '↶'),
+      h('button', { class: 'pause-btn', onclick: togglePause }, '⏸')),
+    h('div', { class: 'mid' },
+      h('div', { class: 'who flip' }),
+      h('div', { class: 'who main' }),
+      h('div', { class: 'clock' })),
+    h('div', { class: 'hub-right' },
+      h('button', { onclick: openLookup, title: 'Card lookup' }, '🔍'),
+      h('button', { class: 'pass', onclick: () => passTurn() }, 'Pass turn ▸')));
+}
+
+function now() { return game.pausedAt || Date.now(); }
+function gameElapsed() { return game.startedAt ? now() - game.startedAt - game.pausedTotal : 0; }
+function turnElapsed() { return game.turnStartedAt ? now() - game.turnStartedAt : 0; }
+
+function renderHub() {
+  const hub = $('#table .hub');
+  if (!hub || !game) return;
+  const cur = game.seats[game.turn];
+  const label = cur ? `${cur.name}'s turn` : 'Who goes first?';
+  $('.who.main', hub).textContent = label;
+  $('.who.flip', hub).textContent = label;
+  $('.who.main', hub).style.color = cur ? cur.color : '';
+  hub.classList.toggle('paused', !!game.pausedAt);
+  $('.pause-btn', hub).textContent = game.pausedAt ? '▶' : '⏸';
+  tick();
+}
+
+function tick() {
+  if (!game || !$('#table').classList.contains('active')) return;
+  const hub = $('#table .hub');
+  if (!hub) return;
+  const te = turnElapsed();
+  const over = game.timerLimit && te > game.timerLimit * 1000;
+  const clock = $('.clock', hub);
+  clock.replaceChildren(
+    h('span', { class: 'turnclock' + (over ? ' over' : '') }, game.turn >= 0 ? fmtDur(te) : '–:––'),
+    `  ·  round ${game.round}  ·  game ${fmtDur(gameElapsed())}`);
+  seatEls.forEach((p, i) => p && p.classList.toggle('overtime', !!over && i === game.turn));
+}
+setInterval(tick, 500);
+
+function togglePause() {
+  if (!game || game.turn < 0) return;
+  if (game.pausedAt) {
+    const d = Date.now() - game.pausedAt;
+    game.pausedTotal += d; game.turnStartedAt += d; game.pausedAt = null;
+    toast('Back to it');
+  } else { game.pausedAt = Date.now(); toast('Paused — snack break'); }
+  renderHub(); saveGame();
+}
+
+function startFirstTurn(si) {
+  game.firstSeat = si; game.turn = si; game.round = 1;
+  game.startedAt = Date.now(); game.turnStartedAt = Date.now(); game.pausedAt = null; game.pausedTotal = 0;
+  game.seats.forEach((_, i) => renderPanel(i));
+  renderHub(); saveGame();
+  toast(`${game.seats[si].name} goes first!`);
+}
+
+function passTurn(skipUndo) {
+  if (!game || game.turn < 0) return;
+  if (game.pausedAt) togglePause();
+  if (!skipUndo) pushUndo('turn' + Date.now());
+  const n = game.seats.length;
+  const cur = game.seats[game.turn];
+  cur.turns++; cur.turnMs += turnElapsed();
+  let i = game.turn, guard = 0;
+  do { i = (i + 1) % n; if (i === game.firstSeat) game.round++; } while (game.seats[i].out && ++guard < n);
+  const prev = game.turn;
+  game.turn = i; game.turnStartedAt = Date.now();
+  renderPanel(prev); renderPanel(i); renderHub(); saveGame();
+}
+
+function chooseFirst() {
+  const m = modal({
+    title: 'Who goes first?', closable: true,
+    body: h('div', { class: 'hat-show' }, h('img', { src: 'logo.svg', alt: '' }), h('p', { style: { fontSize: '20px', margin: 0 } }, 'Pull a name out of the hat, or tap your own panel.')),
+    actions: [
+      { label: 'I\'ll tap a panel', fn: () => { pickMode = true; game.seats.forEach((_, i) => renderPanel(i)); } },
+      { label: '🎩 Pull from the hat', cls: 'gold', fn: () => hatSpin() }
+    ]
+  });
+  return m;
+}
+
+function hatSpin() {
+  const alive = game.seats.map((s, i) => i).filter(i => !game.seats[i].out);
+  const winner = alive[Math.floor(Math.random() * alive.length)];
+  let step = 0, delay = 70;
+  const total = alive.length * 3 + alive.indexOf(winner);
+  const spin = () => {
+    seatEls.forEach(p => p.classList.remove('picking'));
+    const si = alive[step % alive.length];
+    seatEls[si].classList.add('picking');
+    if (step >= total) {
+      setTimeout(() => { seatEls[si].classList.remove('picking'); startFirstTurn(si); }, 700);
+      return;
+    }
+    step++; delay *= 1.09;
+    setTimeout(spin, delay);
+  };
+  spin();
+}
+
+// ---------- menu, dice, end of game ----------
+function openMenu() {
+  const m = modal({
+    title: 'Menu',
+    body: h('div', { class: 'pick-grid' },
+      h('button', { class: 'pick', onclick: () => { m.close(); openLookup(); } }, '🔍 Card lookup'),
+      h('button', { class: 'pick', onclick: () => { m.close(); openDice(); } }, '🎲 Dice & coin'),
+      h('button', { class: 'pick', onclick: () => { m.close(); togglePause(); } }, game.pausedAt ? '▶ Resume clock' : '⏸ Pause clock'),
+      h('button', { class: 'pick', onclick: () => { m.close(); undo(); } }, '↶ Undo last change'),
+      game.turn < 0 ? h('button', { class: 'pick', onclick: () => { m.close(); chooseFirst(); } }, '🎩 Pick first player') : null,
+      h('button', { class: 'pick', onclick: () => store.fullscreen() }, '⛶ Full screen'),
+      h('button', { class: 'pick', onclick: () => { m.close(); go('home'); } }, '🏠 Home (game is kept)'),
+      h('button', { class: 'pick', style: { color: 'var(--gold)' }, onclick: () => { m.close(); endGameDialog(); } }, '🏁 End game'))
+  });
+}
+
+function openDice() {
+  const out = h('div', { style: { fontSize: '80px', fontWeight: 700, textAlign: 'center', minHeight: '110px', color: 'var(--gold)' } }, '🎲');
+  const roll = (label, fn) => h('button', { class: 'pick', onclick: () => {
+    let k = 0; const iv = setInterval(() => { out.textContent = fn(); if (++k > 8) { clearInterval(iv); out.textContent = fn(); } }, 60);
+  } }, label);
+  const rnd = n => () => 1 + Math.floor(Math.random() * n);
+  modal({
+    title: 'Dice & coin',
+    body: h('div', null, out, h('div', { class: 'pick-grid' },
+      roll('Coin flip', () => (Math.random() < .5 ? 'Heads' : 'Tails')),
+      roll('d6', rnd(6)), roll('d20', rnd(20)),
+      roll('Random player', () => { const a = game.seats.filter(s => !s.out); return a[Math.floor(Math.random() * a.length)].name; })))
+  });
+}
+
+function endGameDialog() {
+  let pick = null;
+  const grid = h('div', { class: 'pick-grid' });
+  const draw = () => grid.replaceChildren(...game.seats.map((s, i) => h('button', {
+    class: 'pick' + (pick === i ? ' chosen' : ''), style: { borderLeft: `8px solid ${s.color}` }, onclick: () => { pick = i; draw(); }
+  }, s.name, h('small', null, s.out ? 'out' : s.commander))),
+  h('button', { class: 'pick' + (pick === 'draw' ? ' chosen' : ''), onclick: () => { pick = 'draw'; draw(); } }, '🤝 Draw', h('small', null, 'nobody wins')));
+  draw();
+  modal({
+    title: 'End game — who won?', wide: true, body: grid,
+    actions: [
+      { label: 'Throw game away', cls: 'danger', fn: () => { confirmBox('Throw this game away?', 'It will not count in the stats.', 'Throw away', () => { game = null; store.set('current', null); go('home'); }); } },
+      { label: 'Save result', cls: 'gold', fn: () => { if (pick === null) { toast('Pick a winner or Draw'); return false; } finishGame(pick === 'draw' ? null : pick); } }
+    ]
+  });
+}
+
+function winnerShow(si) {
+  const s = game.seats[si];
+  modal({
+    title: '', closable: true, rot: seatRot(si) === 180 ? 180 : 0,
+    body: h('div', { class: 'hat-show' },
+      h('img', { class: 'pop', src: 'logo.svg', alt: '' }),
+      h('div', { class: 'big-name', style: { color: s.color } }, s.name + ' wins!'),
+      h('div', { style: { fontSize: '22px', color: 'var(--muted)' } }, s.commander || ''),
+      h('div', { style: { fontSize: '18px', color: 'var(--muted)' } }, `${game.round} round${game.round === 1 ? '' : 's'} · ${fmtDur(gameElapsed(), true)}`)),
+    actions: [{ label: 'Back to table' }, { label: 'Save game', cls: 'gold', fn: () => finishGame(si) }]
+  });
+}
+
+function finishGame(winnerSi) {
+  if (game.turn >= 0 && !game.pausedAt) { const c = game.seats[game.turn]; c.turns++; c.turnMs += turnElapsed(); }
+  const n = game.seats.length;
+  const record = {
+    id: game.id, date: game.startedAt || game.createdAt, endedAt: Date.now(), durationMs: gameElapsed(),
+    rounds: game.round, startLife: game.startLife, winner: winnerSi == null ? null : game.seats[winnerSi].playerId,
+    players: game.seats.map((s, i) => ({
+      playerId: s.playerId, name: s.name, deckId: s.deckId, commander: s.commander, colors: s.colors,
+      place: i === winnerSi ? 1 : s.out ? n - s.outOrder + 1 : 2,
+      out: s.out, outRound: s.outRound, outHow: s.outHow, outBy: s.outBy != null ? game.seats[s.outBy].playerId : null,
+      finalLife: s.life, turns: s.turns, turnMs: s.turnMs, firstPlayer: i === game.firstSeat,
+      cmdDealt: game.seats.reduce((a, o) => a + (o.cmd[i] || 0), 0)
+    }))
+  };
+  games.push(record);
+  saveGames();
+  game = null; store.set('current', null);
+  $('#modal-root').replaceChildren();
+  go('stats');
+  toast('Game saved to the stats');
+}
+
+// ---------- card lookup ----------
+function openLookup() {
+  const input = h('input', { type: 'text', placeholder: 'Card name…', autocomplete: 'off', spellcheck: 'false' });
+  const sugg = h('div', { class: 'suggest' });
+  const result = h('div');
+  let t;
+  input.addEventListener('input', () => {
+    clearTimeout(t);
+    const q = input.value.trim();
+    if (q.length < 2) { sugg.replaceChildren(); return; }
+    t = setTimeout(async () => {
+      try {
+        const list = await store.autocomplete(q);
+        if (input.value.trim() !== q) return;
+        sugg.replaceChildren(...list.slice(0, 8).map(name => h('button', { onclick: () => show(name) }, name)));
+      } catch { sugg.replaceChildren(h('div', { class: 'hint' }, 'No connection to Scryfall.')); }
+    }, 220);
+  });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && input.value.trim()) show(input.value.trim()); });
+  async function show(name) {
+    sugg.replaceChildren(); input.value = name; input.blur();
+    result.replaceChildren(h('p', { class: 'hint' }, 'Pulling it out of the hat…'));
+    let c;
+    try { c = await store.card(name); } catch { c = { error: 'No connection to Scryfall.' }; }
+    if (c.error) { result.replaceChildren(h('p', { class: 'hint' }, c.error)); return; }
+    const faces = c.card_faces && !c.image_uris ? c.card_faces : [c];
+    const textFaces = c.card_faces || [c];
+    result.replaceChildren(h('div', { class: 'lookup-card' },
+      h('div', { class: 'faces' }, faces.map(f => f.image_uris ? h('img', { src: f.image_uris.normal, alt: f.name }) : null)),
+      h('div', { class: 'oracle' }, textFaces.map(f => h('div', null,
+        h('h4', null, f.name, ' ', h('span', { style: { color: 'var(--muted)', fontSize: '18px' } }, f.mana_cost || '')),
+        h('div', { class: 'tl' }, f.type_line || ''),
+        h('p', null, f.oracle_text || ''),
+        f.power != null ? h('div', { class: 'pt' }, f.power + '/' + f.toughness) : null,
+        f.loyalty != null ? h('div', { class: 'pt' }, 'Loyalty ' + f.loyalty) : null)),
+        h('div', { class: 'legal' }, 'Commander: ' + (c.legalities?.commander === 'legal' ? 'legal' : (c.legalities?.commander || '?').replace('_', ' '))))));
+  }
+  modal({ title: 'Card lookup', wide: true, body: h('div', null, h('div', { class: 'field', style: { marginBottom: 0 } }, input), sugg, result) });
+  setTimeout(() => input.focus(), 50);
+}
+
+// Commander search used when adding decks: resolves to {commander, colors, art}.
+function commanderSearch(onPick, initial = '') {
+  const input = h('input', { type: 'text', placeholder: 'Search your commander…', value: initial, autocomplete: 'off', spellcheck: 'false' });
+  const sugg = h('div', { class: 'suggest' });
+  let t;
+  input.addEventListener('input', () => {
+    clearTimeout(t);
+    const q = input.value.trim();
+    if (q.length < 2) { sugg.replaceChildren(); return; }
+    t = setTimeout(async () => {
+      try {
+        const list = await store.autocomplete(q);
+        if (input.value.trim() !== q) return;
+        sugg.replaceChildren(...list.slice(0, 7).map(name => h('button', { onclick: () => choose(name) }, name)));
+      } catch { sugg.replaceChildren(h('div', { class: 'hint' }, 'Offline: the name will be saved as typed.')); }
+    }, 220);
+  });
+  async function choose(name) {
+    input.value = name; sugg.replaceChildren(h('div', { class: 'hint' }, 'Looking it up…'));
+    let c;
+    try { c = await store.card(name); } catch { c = null; }
+    sugg.replaceChildren();
+    if (!c || c.error) { onPick({ commander: name, colors: [], art: '' }); return; }
+    const img = c.image_uris || (c.card_faces && c.card_faces[0].image_uris) || {};
+    onPick({ commander: c.name, colors: c.color_identity || [], art: img.art_crop || '' });
+  }
+  return { el: h('div', null, input, sugg), input, typed: () => input.value.trim() };
+}
+
+// ---------- roster ----------
+function editPlayer(p, done) {
+  const isNew = !p;
+  const draft = p ? { ...p } : { id: uid(), name: '', color: COLORS[roster.players.length % COLORS.length], decks: [] };
+  const name = h('input', { type: 'text', value: draft.name, placeholder: 'Name', autocomplete: 'off' });
+  const sw = h('div', { class: 'swatches' });
+  const drawSw = () => sw.replaceChildren(...COLORS.map(c => h('button', { class: 'swatch' + (c === draft.color ? ' on' : ''), style: { background: c }, onclick: () => { draft.color = c; drawSw(); } })));
+  drawSw();
+  modal({
+    title: isNew ? 'New player' : 'Edit player',
+    body: h('div', null, h('div', { class: 'field' }, h('label', null, 'Name'), name), h('div', { class: 'field' }, h('label', null, 'Color'), sw)),
+    actions: [
+      !isNew ? { label: 'Delete', cls: 'danger', fn: () => { confirmBox(`Delete ${p.name}?`, 'Their decks go too. Past games stay in the stats.', 'Delete', () => { roster.players = roster.players.filter(x => x.id !== p.id); saveRoster(); renderRoster(); }); } } : null,
+      { label: 'Save', cls: 'gold', fn: () => {
+        draft.name = name.value.trim();
+        if (!draft.name) { toast('Give them a name'); return false; }
+        if (isNew) roster.players.push(draft); else Object.assign(p, draft);
+        saveRoster(); renderRoster(); done && done(isNew ? draft : p);
+      } }
+    ].filter(Boolean)
+  });
+  setTimeout(() => name.focus(), 50);
+}
+
+function editDeck(p, d, done) {
+  const isNew = !d;
+  let picked = d ? { commander: d.commander, colors: d.colors, art: d.art } : null;
+  const preview = h('div');
+  const drawPreview = () => preview.replaceChildren(picked ? h('div', { class: 'deck', style: { backgroundImage: picked.art ? `url("${picked.art}")` : '', marginTop: '10px' } },
+    h('b', null, picked.commander), h('small', null, pips(picked.colors))) : '');
+  const search = commanderSearch(r => { picked = r; drawPreview(); }, d ? d.commander : '');
+  const nick = h('input', { type: 'text', value: d ? d.nick || '' : '', placeholder: 'e.g. "Bunny tribal"', autocomplete: 'off' });
+  drawPreview();
+  modal({
+    title: isNew ? `New deck for ${p.name}` : 'Edit deck', wide: true,
+    body: h('div', null, h('div', { class: 'field' }, h('label', null, 'Commander'), search.el), preview,
+      h('div', { class: 'field', style: { marginTop: '14px' } }, h('label', null, 'Deck nickname (optional)'), nick)),
+    actions: [
+      !isNew ? { label: 'Delete deck', cls: 'danger', fn: () => { confirmBox('Delete this deck?', 'Past games stay in the stats.', 'Delete', () => { p.decks = p.decks.filter(x => x.id !== d.id); saveRoster(); renderRoster(); }); } } : null,
+      { label: 'Save deck', cls: 'gold', fn: () => {
+        if (!picked && search.typed()) picked = { commander: search.typed(), colors: [], art: '' };
+        if (!picked) { toast('Pick a commander'); return false; }
+        const deck = d || { id: uid() };
+        Object.assign(deck, picked, { nick: nick.value.trim() });
+        if (isNew) p.decks.push(deck);
+        saveRoster(); renderRoster(); done && done(deck);
+      } }
+    ].filter(Boolean)
+  });
+  setTimeout(() => search.input.focus(), 50);
+}
+
+function renderRoster() {
+  const list = $('#roster-list');
+  if (!roster.players.length) {
+    list.replaceChildren(h('div', { class: 'empty' }, h('img', { src: 'logo.svg', alt: '' }), h('p', null, 'No one in the hat yet. Add your regulars and their decks.')));
+    return;
+  }
+  list.replaceChildren(...roster.players.map(p => h('div', { class: 'player-card', style: { '--pc': p.color } },
+    h('div', { class: 'pc-head' }, h('h3', null, p.name), h('button', { class: 'pill', onclick: () => editPlayer(p) }, 'Edit')),
+    h('div', { class: 'deck-row' },
+      p.decks.map(d => h('button', { class: 'deck', style: { backgroundImage: d.art ? `url("${d.art}")` : '' }, onclick: () => editDeck(p, d) },
+        h('b', null, d.nick || d.commander), h('small', null, d.nick ? d.commander + ' ' : '', pips(d.colors)))),
+      h('button', { class: 'deck add', onclick: () => editDeck(p, null) }, '+ Add deck')))));
+}
+$('#add-player-btn').addEventListener('click', () => editPlayer(null));
+
+// ---------- stats ----------
+let statsRange = 'all';
+function renderStats() {
+  const rangeEl = $('#stats-range');
+  rangeEl.replaceChildren(...[['night', 'Last night'], ['30', '30 days'], ['all', 'All time']].map(([k, l]) =>
+    h('button', { class: 'chip' + (statsRange === k ? ' on' : ''), onclick: () => { statsRange = k; renderStats(); } }, l)));
+  let list = games.slice().sort((a, b) => b.date - a.date);
+  if (statsRange === '30') list = list.filter(g => g.date > Date.now() - 30 * 864e5);
+  if (statsRange === 'night' && list.length) {
+    // a "night" is every game within 12 hours before the latest one
+    const last = list[0].date;
+    list = list.filter(g => g.date > last - 12 * 36e5);
+  }
+  const body = $('#stats-body');
+  if (!list.length) {
+    body.replaceChildren(h('div', { class: 'empty' }, h('img', { src: 'logo.svg', alt: '' }), h('p', null, 'No games yet. Finish a game and it lands here.')));
+    return;
+  }
+  const P = new Map(), D = new Map();
+  for (const g of list) for (const pl of g.players) {
+    const p = P.get(pl.playerId) || { name: pl.name, games: 0, wins: 0, kills: 0, turns: 0, turnMs: 0, places: 0 };
+    p.name = findPlayer(pl.playerId)?.name || pl.name;
+    p.games++; if (g.winner === pl.playerId) p.wins++;
+    p.turns += pl.turns || 0; p.turnMs += pl.turnMs || 0; p.places += pl.place || 0;
+    P.set(pl.playerId, p);
+    if (pl.outBy) { const k = P.get(pl.outBy) || { name: '', games: 0, wins: 0, kills: 0, turns: 0, turnMs: 0, places: 0 }; k.kills++; P.set(pl.outBy, k); }
+    const key = pl.deckId || 'x' + pl.playerId + pl.commander;
+    if (!pl.commander) continue;
+    const d = D.get(key) || { commander: pl.commander, owner: pl.name, colors: pl.colors, games: 0, wins: 0 };
+    d.games++; if (g.winner === pl.playerId) d.wins++;
+    D.set(key, d);
+  }
+  const pct = (w, n) => (n ? Math.round((w / n) * 100) : 0);
+  const players = [...P.values()].filter(p => p.games).sort((a, b) => pct(b.wins, b.games) - pct(a.wins, a.games) || b.wins - a.wins);
+  const decks = [...D.values()].sort((a, b) => b.wins - a.wins || pct(b.wins, b.games) - pct(a.wins, a.games));
+  const longest = list.reduce((a, g) => (g.durationMs > a.durationMs ? g : a), list[0]);
+  const avgMs = list.reduce((a, g) => a + g.durationMs, 0) / list.length;
+  const avgRounds = list.reduce((a, g) => a + g.rounds, 0) / list.length;
+  const killer = [...P.values()].sort((a, b) => b.kills - a.kills)[0];
+  const slow = players.filter(p => p.turns).sort((a, b) => b.turnMs / b.turns - a.turnMs / a.turns)[0];
+  const nameOf = id => findPlayer(id)?.name || list.flatMap(g => g.players).find(p => p.playerId === id)?.name || '?';
+
+  body.replaceChildren(
+    h('div', { class: 'tiles' },
+      h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Games'), h('div', { class: 'v' }, list.length)),
+      h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Avg game'), h('div', { class: 'v' }, fmtDur(avgMs, true)), h('div', { class: 's' }, avgRounds.toFixed(1) + ' rounds')),
+      h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Longest game'), h('div', { class: 'v' }, fmtDur(longest.durationMs, true)), h('div', { class: 's' }, new Date(longest.date).toLocaleDateString())),
+      killer && killer.kills ? h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Most knockouts'), h('div', { class: 'v' }, killer.name), h('div', { class: 's' }, killer.kills + ' KOs')) : null,
+      slow ? h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Slowest turns'), h('div', { class: 'v' }, slow.name), h('div', { class: 's' }, fmtDur(slow.turnMs / slow.turns) + ' a turn')) : null),
+    h('div', { class: 'stat-grid' },
+      h('div', { class: 'card-box' }, h('h3', null, 'Players'),
+        h('table', { class: 'st' }, h('tr', null, h('th', null, 'Player'), h('th', { class: 'n' }, 'Games'), h('th', { class: 'n' }, 'Wins'), h('th', { class: 'n' }, 'Win %'), h('th', { class: 'n' }, 'KOs'), h('th', { class: 'n' }, 'Avg turn')),
+          players.map(p => h('tr', null,
+            h('td', null, p.name, h('div', { class: 'bar-mini' }, h('i', { style: { width: pct(p.wins, p.games) + '%' } }))),
+            h('td', { class: 'n' }, p.games), h('td', { class: 'n' }, p.wins), h('td', { class: 'n' }, pct(p.wins, p.games) + '%'),
+            h('td', { class: 'n' }, p.kills), h('td', { class: 'n' }, p.turns ? fmtDur(p.turnMs / p.turns) : '–'))))),
+      h('div', { class: 'card-box' }, h('h3', null, 'Decks'),
+        h('table', { class: 'st' }, h('tr', null, h('th', null, 'Commander'), h('th', { class: 'n' }, 'Games'), h('th', { class: 'n' }, 'Wins'), h('th', { class: 'n' }, 'Win %')),
+          decks.map(d => h('tr', null,
+            h('td', null, d.commander, ' ', pips(d.colors), h('div', { class: 'hint', style: { fontSize: '14px' } }, d.owner)),
+            h('td', { class: 'n' }, d.games), h('td', { class: 'n' }, d.wins), h('td', { class: 'n' }, pct(d.wins, d.games) + '%'))))),
+      h('div', { class: 'card-box', style: { gridColumn: '1 / -1' } }, h('h3', null, 'Games'),
+        list.map(g => {
+          const w = g.players.find(p => p.playerId === g.winner);
+          return h('div', { class: 'game-row' },
+            h('div', null,
+              h('div', { class: 'gw' }, w ? `🏆 ${nameOf(w.playerId)}` + (w.commander ? ` · ${w.commander}` : '') : '🤝 Draw'),
+              h('div', { class: 'gd' }, `${new Date(g.date).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${g.players.length} players · ${g.rounds} rounds · ${fmtDur(g.durationMs, true)} · ` +
+                g.players.slice().sort((a, b) => a.place - b.place).map(p => nameOf(p.playerId)).join(', '))),
+            h('button', { title: 'Delete game', onclick: () => confirmBox('Delete this game?', 'It comes out of the stats for good.', 'Delete', () => { games = games.filter(x => x.id !== g.id); saveGames(); renderStats(); }) }, '🗑'));
+        })))
+  );
+}
+
+// ---------- keyboard ----------
+document.addEventListener('keydown', e => {
+  if (anyModal() || e.target.closest('input')) return;
+  if (!$('#table').classList.contains('active')) return;
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); passTurn(); }
+  if (e.key.toLowerCase() === 'z' && e.ctrlKey) undo();
+});
+
+// ---------- boot ----------
+(async function boot() {
+  roster = (await store.get('roster')) || { players: [] };
+  games = (await store.get('games')) || [];
+  settings = Object.assign(settings, (await store.get('settings')) || {});
+  game = await store.get('current');
+  renderHome();
+})();
