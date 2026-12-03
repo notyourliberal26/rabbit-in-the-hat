@@ -70,6 +70,7 @@ function mascotEl(cls = '', opts = {}) {
   }
   if (window.MascotRig && /mascot\.webp$/.test(MASCOT)) {
     const r = MascotRig.create(Object.assign({ motion: settings.mascotMotion || 'auto' }, opts));
+    r.el._rig = r;
     r.el.classList.add('mascot');
     if (cls) r.el.classList.add(...cls.split(' ').filter(Boolean));
     return r.el;
@@ -114,6 +115,7 @@ document.addEventListener('click', e => {
   const a = e.target.closest('[data-action]');
   if (a && a.dataset.action === 'lookup') openLookup();
   if (a && a.dataset.action === 'fullscreen') store.fullscreen();
+  if (a && a.dataset.action === 'replay-intro') $('#home-mascot .rig')?._rig?.entrance();
 });
 document.addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.preventDefault(); });
 

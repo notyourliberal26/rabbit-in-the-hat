@@ -79,6 +79,10 @@ input { font: inherit; }
 .pill { min-height: 46px; padding: 0 18px; font-size: 17px; border-radius: 999px; }
 .link { background: none; border: 0; color: var(--red); text-decoration: underline; padding: 0; }
 .hint { color: var(--muted); font-size: 14px; line-height: 1.45; }
+.mini-btn { margin-left: 10px; padding: 3px 10px; border: 1px solid rgba(255, 255, 255, .16); border-radius: 999px;
+  background: rgba(255, 255, 255, .04); color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.mini-btn:hover { color: #fff; border-color: var(--red); }
+.mini-btn:active { transform: scale(.95); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { min-width: 50px; min-height: 50px; padding: 0 14px; font-size: 19px; }
