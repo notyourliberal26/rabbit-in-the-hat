@@ -20,7 +20,7 @@ All coordinates are in master pixels. Draw order, back to front:
 
 | z | Layer | File | Pivot / registration | Moves |
 |---|---|---|---|---|
-| 0 | Base | `base.webp` (full frame) | 0,0 | Breathing lift and head tilt. These are a smooth warp inside the `rig.body` ellipse, above `rig.brimY` (770), pivoting on `rig.neck` (650,720). It also does the smoke pulse (red pixels brighten) and the entrance reveal mask. The holes under the cards are filled from the surrounding smoke. |
+| 0 | Base | `base.webp` (full frame) | 0,0 | Ear lift: a warp inside `rig.ear`, swinging on its root. Breathing lift and head tilt. These are a smooth warp inside the `rig.body` ellipse, above `rig.brimY` (770), pivoting on `rig.neck` (650,720). It also does the smoke pulse (red pixels brighten) and the entrance reveal mask. The holes under the cards are filled from the surrounding smoke. |
 | 10 | Eye glow ×2 | `eye-l-glow.webp`, `eye-r-glow.webp` | `eyes.l/r` x,y,w,h | Drawn additively for intensity. Follows the head motion. |
 | 11 | Eye lid ×2 | `eye-l-lid.webp`, `eye-r-lid.webp` | same boxes | A cover in the socket color, wiped top-down. Blinks every 3–7 s (180 ms); narrows the eyes for the glare. |
 | 15 | Card auras | procedural | card cx,cy | Glow in the mana color, each card on its own pulse period. |
@@ -33,8 +33,8 @@ All coordinates are in master pixels. Draw order, back to front:
 
 | Move | Length | Status |
 |---|---|---|
-| Entrance | 3.0 s | **Partial.** The hat shows first through a smoky reveal. Energy gathers at the opening, then the rabbit rises. The cards spiral out of the hat with a stagger, and the eyes flare. No separate wearable-hat drop: the art has no hat layer. |
-| Idle | continuous | Breathing on a 5 s cycle, head sway, blinks, card float and glows, smoke pulse, sparks. |
+| Entrance | 3.0 s | **Partial**, following `storyboards/entrance.gif`. A summoning circle glows under the big hat while the hat shows through a smoky reveal. Energy gathers at the opening, then the rabbit rises with its ear trailing. The cards spiral out of the hat with a stagger, and the eyes flare. No separate wearable-hat drop (storyboard frame 6): the art has no hat layer. |
+| Idle | 4.5 s loop | Follows `storyboards/idle-breathing.gif`: a small dip, inhale, a peak where the ear lifts and all five cards drift up together with a magic pulse, then exhale, ear relaxes, cards return. Each card also keeps its own small float. Plus head sway, blinks, smoke pulse and sparks. No mouth opening at the peak (frames 4–5): no mouth art. |
 | Glare | 2.5 s | The head lowers, the lids narrow the eyes, and eye glow and smoke rise, then everything returns. |
 | Card trick | 4.0 s | The head leans toward a card. That card moves to the paw, spins, dissolves in its own color, comes back and returns home. The first trick uses red. No raised paw: there is no paw layer. |
 | Yawn | 3.0 s | **Not playable:** needs mouth and paw art. |
@@ -65,6 +65,15 @@ Motion modes come from `settings.mascotMotion` (default `full`):
 Once 3, 4 and 8 exist, hat surprise can be built; 4 and 6 unlock yawn; 1 and 2 finish the entrance.
 `hat-surprise-reference.png` in the handoff is a single 437 × 388 image, not the nine-pose storyboard the brief
 describes.
+
+## Storyboards (`tools/mascot-src/storyboards/`)
+
+Motion references only, never drawn in the app. They are 438 px and have captions burned in, so they can't be
+cut into layers.
+
+- `idle-breathing.gif`: 9 frames, 4.44 s. The idle loop follows it.
+- `entrance.gif`: 9 frames. The entrance follows it, except the top-hat drop.
+- `idle-setup-frame1.webp`: only the first frame of another sheet came through.
 
 ## Known gaps
 

@@ -197,7 +197,23 @@
   "hatOpening": [
    640,
    790
-  ]
+  ],
+  "hatBase": [
+   627,
+   1165,
+   430,
+   72
+  ],
+  "ear": {
+   "cx": 990,
+   "cy": 360,
+   "rx": 200,
+   "ry": 175,
+   "pivot": [
+    840,
+    410
+   ]
+  }
  },
  "missing": [
   "rabbit separated from the big hat (with the hidden body painted in) - needed for a true emergence entrance",

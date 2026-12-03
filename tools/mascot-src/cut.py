@@ -142,6 +142,8 @@ manifest['rig'] = {
     'body': {'cx': 600, 'cy': 470, 'rx': 380, 'ry': 380},  # falloff region for breathing / head motion
     'neck': [650, 720],     # head tilt pivot
     'hatOpening': [640, 790],
+    'hatBase': [627, 1165, 430, 72],   # centre x, y and radii of the summoning circle under the big hat
+    'ear': {'cx': 990, 'cy': 360, 'rx': 200, 'ry': 175, 'pivot': [840, 410]},  # floppy-ear warp region and root
 }
 manifest['missing'] = [
     'rabbit separated from the big hat (with the hidden body painted in) - needed for a true emergence entrance',

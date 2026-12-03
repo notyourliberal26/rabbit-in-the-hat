@@ -55,14 +55,18 @@
     float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }`;
   const FS_BASE = `precision mediump float; varying vec2 uv; uniform sampler2D tex;
-    uniform float lift, tilt, brim, aura, reveal, time; uniform vec2 neck; uniform vec4 body;
+    uniform float lift, tilt, brim, aura, reveal, time, earAng; uniform vec2 neck, earPivot; uniform vec4 body, ear;
     ${NOISE}
+    vec2 rot(vec2 p, vec2 c, float a){ vec2 r = p - c; return c + vec2(r.x * cos(a) - r.y * sin(a), r.x * sin(a) + r.y * cos(a)); }
     void main(){
       vec2 d = (uv - body.xy) / body.zw;
       float w = smoothstep(1.0, 0.5, length(d)) * smoothstep(brim, brim - 0.13, uv.y);
-      vec2 q = uv; q.y += lift * w;
-      float a = -tilt * w; vec2 r = q - neck;
-      q = neck + vec2(r.x * cos(a) - r.y * sin(a), r.x * sin(a) + r.y * cos(a));
+      vec2 q = uv;
+      // ear: a soft region around the floppy ear swings about its root (applied before the head motion it rides on)
+      float we = smoothstep(1.0, 0.45, length((uv - ear.xy) / ear.zw));
+      q = rot(q, earPivot, -earAng * we);
+      q.y += lift * w;
+      q = rot(q, neck, -tilt * w);
       vec4 c = texture2D(tex, q);
       float smoke = clamp((c.r - max(c.g, c.b)) * 2.4, 0.0, 1.0);
       c.rgb += c.rgb * smoke * aura;
@@ -83,6 +87,15 @@
       float rim = (1.0 - smoothstep(0.0, 0.09, n - dissolve)) * step(dissolve, n) * step(0.0, dissolve);
       gl_FragColor = c * vec4(vec3(boost), 1.0) * alpha * k * keep + vec4(edgeColor * rim * c.a * alpha * 1.6, 0.0);
     }`;
+  // the summoning circle under the big hat at the start of the entrance (storyboard frames 1-3)
+  const FS_RING = `precision mediump float; varying vec2 uv; uniform float alpha, time;
+    void main(){ float d = length(uv * 2.0 - 1.0);
+      float r = 0.0;
+      r += exp(-pow((d - 0.96) * 38.0, 2.0));
+      r += 0.8 * exp(-pow((d - 0.80) * 45.0, 2.0)) * (0.6 + 0.4 * sin(atan(uv.y - 0.5, uv.x - 0.5) * 12.0 + time * 3.0));
+      r += 0.6 * exp(-pow((d - 0.58) * 40.0, 2.0));
+      r += 0.35 * smoothstep(0.6, 0.0, d);
+      gl_FragColor = vec4(vec3(1.0, 0.16, 0.22) * r * alpha, 0.0); }`;
   const FS_GLOW = `precision mediump float; varying vec2 uv; uniform vec3 color; uniform float alpha;
     void main(){ float d = length(uv * 2.0 - 1.0); float a = pow(clamp(1.0 - d, 0.0, 1.0), 2.2);
       gl_FragColor = vec4(color * a * alpha, 0.0); }`;
@@ -93,6 +106,15 @@
   const ACTIONS = { glare: 2.5, cardTrick: 4.0 };          // seconds; these work on the layers we have
   const WEIGHTS = { glare: 25, cardTrick: 25 };            // brief weights; yawn 30 / hatSurprise 20 wait on art
   const MISSING = { yawn: 'mouth + paw poses', hatSurprise: 'separate wearable hat, paws and the baby rabbit' };
+
+  // piecewise eased keyframes: keys(p, [[p0, v0], [p1, v1], ...]) with p in 0..1
+  const keys = (p, k) => { for (let i = 1; i < k.length; i++) if (p <= k[i][0]) return lerp(k[i - 1][1], k[i][1], E.inOut(seg(p, k[i - 1][0], k[i][0]))); return k[k.length - 1][1]; };
+  // idle loop after the storyboard (idle 9 frames, 4.44 s): settle, compress, inhale, peak with ears up, cards drift up
+  // together with a magic pulse, exhale, ears relax, cards return
+  const IDLE = 4.5;
+  const BREATH = [[0, 0], [0.12, -0.35], [0.4, 1], [0.55, 1], [0.85, 0], [1, 0]];
+  const EAR_UP = [[0, 0], [0.3, 0], [0.42, 1], [0.6, 1], [0.78, 0], [1, 0]];
+  const CARDS_UP = [[0, 0], [0.32, 0], [0.5, 1], [0.62, 1], [0.92, 0], [1, 0]];
 
   const live = new Set();
 
@@ -137,7 +159,7 @@
         for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
         return { p, u };
       };
-      try { progs = { base: compile(VS, FS_BASE), sprite: compile(VS, FS_SPRITE), glow: compile(VS, FS_GLOW) }; }
+      try { progs = { base: compile(VS, FS_BASE), sprite: compile(VS, FS_SPRITE), glow: compile(VS, FS_GLOW), ring: compile(VS, FS_RING) }; }
       catch (e) { console.warn('mascot shader', e); state = 'fallback'; return; }
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
       for (const [f, im] of Object.entries(A.images)) {
@@ -265,10 +287,12 @@
       const is = n => action && action.name === n;
 
       // idle channels (continuous; actions add on top)
-      const breath = 0.5 + 0.5 * Math.sin(TAU * t / 5);
-      let lift = 0.0055 * breath;
+      const ph = (t % IDLE) / IDLE;
+      const cardsUp = keys(ph, CARDS_UP);
+      let lift = 0.007 * keys(ph, BREATH);
+      let earAng = -0.07 * keys(ph, EAR_UP) - 0.012 * Math.sin(TAU * t / 2.9) * 0.5;
       let tilt = 0.006 * Math.sin(TAU * t / 7.3);
-      let aura = 0.16 + 0.12 * Math.sin(TAU * t / 6);
+      let aura = 0.16 + 0.1 * Math.sin(TAU * t / 6) + 0.14 * cardsUp;
       let eye = 0.22 + 0.08 * Math.sin(t * 1.3);
       let lid = blinkT >= 0 ? Math.sin(Math.PI * clamp01(blinkT / 0.18)) : 0;
       let reveal = 1;
@@ -279,6 +303,7 @@
         lift += et < 0.8 ? -0.05 : -0.05 * (1 - E.back(seg(et, 0.8, 1.25)));
         aura += env(et, 0.35, 0.8, 1.1, 1.6) * 0.8;
         eye += env(et, 2.15, 2.4, 2.5, 3.0) * 1.4;
+        earAng += -0.18 * env(et, 0.95, 1.2, 1.25, 1.7, E.out);   // ears trail the spring up
         if (et > 0.35 && et < 1.2 && Math.random() < 0.5) {
           const [hx, hy] = rig.hatOpening;
           sparks.push({ x: hx + rand(-160, 160), y: hy + rand(-10, 20), vx: rand(-30, 30), vy: rand(-140, -60), life: 0, max: rand(.5, 1.2), size: rand(12, 26), color: [1, .3, .15] });
@@ -302,7 +327,19 @@
       gl.uniform1f(B.u.aura, aura); gl.uniform1f(B.u.reveal, reveal); gl.uniform1f(B.u.time, t);
       gl.uniform2f(B.u.neck, rig.neck[0] / SIZE, rig.neck[1] / SIZE);
       gl.uniform4f(B.u.body, rig.body.cx / SIZE, rig.body.cy / SIZE, rig.body.rx / SIZE, rig.body.ry / SIZE);
+      const ear = rig.ear || { cx: 990, cy: 360, rx: 200, ry: 175, pivot: [840, 410] };
+      gl.uniform4f(B.u.ear, ear.cx / SIZE, ear.cy / SIZE, ear.rx / SIZE, ear.ry / SIZE);
+      gl.uniform2f(B.u.earPivot, ear.pivot[0] / SIZE, ear.pivot[1] / SIZE);
+      gl.uniform1f(B.u.earAng, earAng);
       quad([0, 0, SIZE, SIZE], [0, 0], 0, 0, 0, 1);
+
+      // summoning circle under the big hat while the entrance gathers
+      if (ent && et < 1.8) {
+        const P = progs.ring; gl.useProgram(P.p); gl.blendFunc(gl.ONE, gl.ONE);
+        gl.uniform1f(P.u.alpha, env(et, 0, 0.3, 0.9, 1.8)); gl.uniform1f(P.u.time, t);
+        const base = rig.hatBase || [627, 1165, 430, 72];
+        quad([base[0] - base[2], base[1] - base[3], base[2] * 2, base[3] * 2], [base[0], base[1]], 0, 0, 0, 1);
+      }
 
       // eyes ride the same head motion as the warp (approximately: they sit near the body centre)
       if (reveal > 0.7) {
@@ -317,7 +354,7 @@
       // cards
       for (const c of A.cards) {
         let k = 1, dx = 0, dy = 0, ang = 0, sc = 1, alpha = 1, dissolve = -1;
-        dy = Math.sin(TAU * t / c.period + c.phase) * 15;
+        dy = Math.sin(TAU * t / c.period + c.phase) * 9 - 16 * cardsUp;
         ang = Math.sin(TAU * t / c.rotPeriod + c.phase) * 3.2 * Math.PI / 180;
         if (ent) {
           const i = A.cards.indexOf(c), p = E.out(seg(et, 1.0 + i * 0.1, 1.5 + i * 0.1));
@@ -341,7 +378,7 @@
             sparks.push({ x: c.cx + dx + rand(-50, 50), y: c.cy + dy + rand(-60, 60), vx: rand(-90, 90), vy: rand(-120, 20), life: 0, max: rand(.5, 1), size: rand(14, 28), color: CARD_COLORS[c.n] });
           }
         }
-        const pulse = 0.32 + 0.16 * Math.sin(TAU * t / c.glowPeriod + c.phase);
+        const pulse = 0.3 + 0.12 * Math.sin(TAU * t / c.glowPeriod + c.phase) + 0.22 * cardsUp;
         glow(c.cx + dx, c.cy + dy, 150 * sc, CARD_COLORS[c.n], pulse * k * (dissolve > 0 ? 1 - dissolve * 0.6 : 1));
         sprite(c.file, [c.x, c.y, c.w, c.h], [c.cx, c.cy], { dx, dy, ang, sc, alpha, dissolve, edge: CARD_COLORS[c.n] });
       }
