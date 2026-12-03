@@ -82,7 +82,7 @@ const pips = colors => h('span', { class: 'pips' }, (colors && colors.length ? c
 let roster = { players: [] };
 let games = [];
 let game = null;
-let settings = { life: 40, timer: 0, count: 4 };
+let settings = { life: 40, count: 4 };
 
 const findPlayer = id => roster.players.find(p => p.id === id);
 const findDeck = (p, id) => p && p.decks.find(d => d.id === id);
@@ -94,6 +94,7 @@ function saveGame() { clearTimeout(saveGameTimer); saveGameTimer = setTimeout(()
 
 // ---------- screens ----------
 function go(name) {
+  store.awake?.(name === 'table');
   $$('.screen').forEach(s => s.classList.toggle('active', s.id === name));
   if (name === 'home') renderHome();
   if (name === 'setup') renderSetup();
@@ -188,91 +189,144 @@ function buildTable(n, cell, hub, hubSize = '94px') {
 }
 
 // ---------- setup ----------
+// A seat holds { playerId, deckId } for a roster player, or null (a guest at game start).
 let setupSeats = [];
+const lastDeckFor = p => (findDeck(p, p.lastDeckId) ? p.lastDeckId : p.decks.length === 1 ? p.decks[0].id : null);
+
+function persistSetup() {
+  settings.seats = setupSeats.slice(0, 8).map(s => (s ? { playerId: s.playerId, deckId: s.deckId || null } : null));
+  saveSettings();
+}
+function loadLineup(lineup) {
+  settings.count = Math.min(8, Math.max(3, lineup.length));
+  setupSeats = lineup.map(s => (s && findPlayer(s.playerId) ? { playerId: s.playerId, deckId: s.deckId || null } : null));
+  persistSetup(); renderSetup();
+}
+function shuffleSeats() {
+  const n = settings.count, a = setupSeats.slice(0, n);
+  while (a.length < n) a.push(null);
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  setupSeats.splice(0, n, ...a);
+  persistSetup(); renderSetup();
+}
+
 function renderSetup() {
   const count = settings.count;
-  setupSeats.length = Math.max(setupSeats.length, 8);
   const chipRow = (id, items, cur, fn) => {
     const el = $(id); el.innerHTML = '';
     items.forEach(([v, label]) => el.append(h('button', { class: 'chip' + (v === cur ? ' on' : ''), onclick: () => { fn(v); saveSettings(); renderSetup(); } }, label)));
   };
   chipRow('#count-chips', [3, 4, 5, 6, 7, 8].map(v => [v, v]), count, v => (settings.count = v));
   chipRow('#life-chips', [[20, '20'], [30, '30'], [40, '40']], settings.life, v => (settings.life = v));
-  chipRow('#timer-chips', [[0, 'Off'], [120, '2 min'], [180, '3 min'], [300, '5 min']], settings.timer, v => (settings.timer = v));
+  $('#quick-row').replaceChildren(
+    settings.lastLineup ? h('button', { class: 'chip', onclick: () => loadLineup(settings.lastLineup) }, 'Last lineup') : '',
+    h('button', { class: 'chip', onclick: shuffleSeats }, 'Shuffle seats'),
+    h('button', { class: 'chip', onclick: () => { setupSeats = []; persistSetup(); renderSetup(); } }, 'Clear'));
+  const filled = setupSeats.slice(0, count).filter(Boolean).length;
+  $('#start-btn').textContent = filled < count ? `Start · ${count - filled} guest${count - filled === 1 ? '' : 's'}` : 'Start game';
 
   const map = $('#seatmap'); map.innerHTML = '';
-  const laptop = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', fontFamily: 'var(--mono)', fontSize: '15px', letterSpacing: '.2em', border: '2px dashed var(--dim)' } }, '[ LAPTOP ]');
+  const laptop = h('div', { class: 'laptop-tag' }, 'laptop');
   map.append(buildTable(count, (si, rot) => {
     const s = setupSeats[si];
     const p = s && findPlayer(s.playerId);
     const d = p && findDeck(p, s.deckId);
     const slot = h('button', { class: 'slot' + (p ? ' filled' : ''), onclick: () => pickSeat(si),
-      style: { borderColor: p ? p.color : '', backgroundImage: d && d.art ? `url("${d.art}")` : '' } },
-      p ? [h('div', { class: 'sname', style: { color: p.color } }, p.name), h('div', { class: 'sdeck' }, d ? d.commander : 'no deck picked')]
-        : [h('div', { class: 'splus' }, '+'), h('div', { class: 'sdeck', style: { color: 'var(--faint)' } }, 'Seat ' + (si + 1))]);
-    const wrap = h('div', { class: 'seat r' + rot }, h('div', { class: 'panel', style: { background: 'none', border: 0, display: 'block' } }, slot));
-    return wrap;
-  }, laptop, '56px'));
+      style: { '--pc': p ? p.color : '', backgroundImage: d && d.art ? `url("${d.art}")` : '' } },
+      p ? [h('div', { class: 'sname' }, p.name), h('div', { class: 'sdeck' }, d ? d.nick || d.commander : 'no deck'), h('div', { class: 'schange' }, 'tap to change')]
+        : [h('div', { class: 'splus' }, '+'), h('div', { class: 'sdeck' }, 'Seat ' + (si + 1) + ' · guest')]);
+    return h('div', { class: 'seat r' + rot }, h('div', { class: 'panel bare' }, slot));
+  }, laptop, '48px'));
 }
 
 function pickSeat(si) {
-  const taken = new Set(setupSeats.filter((s, i) => s && i !== si && i < settings.count).map(s => s.playerId));
-  const m = modal({ title: 'Seat ' + (si + 1) + ': who sits here?', wide: true, body: h('div') });
+  const seatOf = id => setupSeats.findIndex((s, i) => s && s.playerId === id && i < settings.count);
+  const m = modal({ title: '', wide: true, body: h('div') });
+  const put = (p, deckId) => {
+    // picking someone already seated moves them here and swaps the two seats
+    const was = seatOf(p.id);
+    if (was >= 0 && was !== si) setupSeats[was] = setupSeats[si] || null;
+    setupSeats[si] = { playerId: p.id, deckId };
+    persistSetup(); m.close(); renderSetup();
+  };
   const showPlayers = () => {
     m.setTitle('Seat ' + (si + 1) + ': who sits here?');
     const grid = h('div', { class: 'pick-grid' });
-    roster.players.forEach(p => grid.append(h('button', {
-      class: 'pick', disabled: taken.has(p.id), style: { borderLeft: `8px solid ${p.color}` },
-      onclick: () => showDecks(p)
-    }, p.name, h('small', null, p.decks.length + (p.decks.length === 1 ? ' deck' : ' decks')))));
-    grid.append(h('button', { class: 'pick add', onclick: () => editPlayer(null, p => { m.close(); setupSeats[si] = { playerId: p.id }; pickSeat(si); }) }, '+ New player'));
-    m.body.replaceChildren(grid, setupSeats[si] ? h('div', { class: 'modal-actions', style: { padding: '16px 0 0' } },
-      h('button', { class: 'big danger', onclick: () => { setupSeats[si] = null; m.close(); renderSetup(); } }, 'Empty this seat')) : '');
+    roster.players.forEach(p => {
+      const at = seatOf(p.id), d = findDeck(p, lastDeckFor(p));
+      grid.append(h('button', {
+        class: 'pick' + (at === si ? ' chosen' : ''), style: { '--pc': p.color },
+        onclick: () => put(p, lastDeckFor(p))
+      }, p.name, h('small', null, (d ? d.nick || d.commander : 'no deck') + (at >= 0 && at !== si ? ` · in seat ${at + 1} (swap)` : ''))));
+    });
+    grid.append(h('button', { class: 'pick add', onclick: () => editPlayer(null, p => put(p, null)) }, '+ New player'));
+    m.body.replaceChildren(grid, h('div', { class: 'modal-actions', style: { padding: '16px 0 0' } },
+      h('button', { class: 'big', onclick: () => { setupSeats[si] = null; persistSetup(); m.close(); renderSetup(); } }, setupSeats[si] ? 'Empty seat (guest)' : 'Leave as guest')));
   };
   const showDecks = p => {
     m.setTitle(p.name + ': which deck?');
+    const cur = setupSeats[si] && setupSeats[si].deckId;
     const grid = h('div', { class: 'pick-grid' });
     p.decks.forEach(d => grid.append(h('button', {
-      class: 'pick art', style: { backgroundImage: d.art ? `url("${d.art}")` : '' },
-      onclick: () => { setupSeats[si] = { playerId: p.id, deckId: d.id }; m.close(); renderSetup(); }
+      class: 'pick art' + (d.id === cur ? ' chosen' : ''), style: { backgroundImage: d.art ? `url("${d.art}")` : '' },
+      onclick: () => put(p, d.id)
     }, h('span', null, d.nick || d.commander), h('small', null, d.nick ? d.commander + ' ' : '', pips(d.colors)))));
-    grid.append(h('button', { class: 'pick add', onclick: () => editDeck(p, null, d => { setupSeats[si] = { playerId: p.id, deckId: d.id }; m.close(); renderSetup(); }) }, '+ New deck'));
-    grid.append(h('button', { class: 'pick', onclick: () => { setupSeats[si] = { playerId: p.id, deckId: null }; m.close(); renderSetup(); } }, 'Borrowed / other', h('small', null, 'no deck tracked')));
-    m.body.replaceChildren(h('button', { class: 'back', onclick: showPlayers }, '‹ Players'), grid);
+    grid.append(h('button', { class: 'pick add', onclick: () => editDeck(p, null, d => put(p, d.id)) }, '+ New deck'));
+    grid.append(h('button', { class: 'pick' + (!cur ? ' chosen' : ''), onclick: () => put(p, null) }, 'Skip', h('small', null, 'no deck tracked')));
+    m.body.replaceChildren(grid, h('div', { class: 'modal-actions', style: { padding: '16px 0 0' } },
+      h('button', { class: 'big', onclick: showPlayers }, 'Swap player'),
+      h('button', { class: 'big', onclick: () => { setupSeats[si] = null; persistSetup(); m.close(); renderSetup(); } }, 'Empty seat')));
   };
   const cur = setupSeats[si] && findPlayer(setupSeats[si].playerId);
-  cur && !setupSeats[si].deckId ? showDecks(cur) : showPlayers();
+  cur ? showDecks(cur) : showPlayers();
 }
 
 $('#start-btn').addEventListener('click', () => {
-  const n = settings.count;
-  const seats = setupSeats.slice(0, n);
-  const missing = seats.findIndex(s => !s || !findPlayer(s.playerId));
-  if (missing >= 0) { toast('Seat ' + (missing + 1) + ' is empty'); return; }
-  const start = () => newGame(seats);
-  if (game) confirmBox('Replace the game in progress?', 'The unfinished game will be thrown away.', 'Start new game', start);
-  else start();
+  const seats = Array.from({ length: settings.count }, (_, i) => setupSeats[i] || null);
+  startWith(seats);
 });
+
+function startWith(seats) {
+  const go_ = () => newGame(seats);
+  if (game) confirmBox('Replace the game in progress?', 'The unfinished game will be thrown away.', 'Start new game', go_);
+  else go_();
+}
 
 function newGame(seats) {
   const n = seats.length;
+  const used = new Set(seats.map(s => s && findPlayer(s.playerId)?.color).filter(Boolean));
+  const spare = COLORS.filter(c => !used.has(c));
+  let guestNo = 0;
   game = {
-    id: uid(), createdAt: Date.now(), startedAt: null, startLife: settings.life, timerLimit: settings.timer,
+    id: uid(), createdAt: Date.now(), startedAt: null, startLife: settings.life,
     turn: -1, firstSeat: -1, round: 1, turnStartedAt: null, pausedAt: null, pausedTotal: 0, monarch: null, outCount: 0,
     seats: seats.map(s => {
-      const p = findPlayer(s.playerId), d = findDeck(p, s.deckId);
+      const p = s && findPlayer(s.playerId), d = p && findDeck(p, s.deckId);
+      if (p) p.lastDeckId = d ? d.id : null;
+      const who = p ? { playerId: p.id, name: p.name, color: p.color }
+        : { playerId: 'guest-' + uid(), name: 'Guest ' + ++guestNo, color: spare.shift() || '#9a918c', guest: true };
       return {
-        playerId: p.id, name: p.name, color: p.color, deckId: d ? d.id : null,
+        ...who, deckId: d ? d.id : null,
         commander: d ? d.commander : '', art: d ? d.art : '', colors: d ? d.colors : [],
         life: settings.life, poison: 0, cmd: Array(n).fill(0), energy: 0, exp: 0,
         out: false, outRound: null, outHow: null, outBy: null, outOrder: null, turns: 0, turnMs: 0, ack: false
       };
     })
   };
+  settings.lastLineup = seats.map(s => (s ? { playerId: s.playerId, deckId: s.deckId || null } : null));
+  saveSettings(); saveRoster();
   undoStack = [];
   saveGame();
   openTable();
   setTimeout(chooseFirst, 300);
+}
+
+// Same people, same seats, same decks.
+function rematch() {
+  const lineup = settings.lastLineup;
+  if (!lineup) { go('setup'); return; }
+  settings.count = lineup.length;
+  newGame(lineup.map(s => (s && findPlayer(s.playerId) ? s : null)));
 }
 
 // ---------- live table ----------
@@ -302,6 +356,7 @@ let pickMode = false;
 function seatRot(si) { return geometry(game.seats.length).seats[si].rot; }
 
 function openTable() {
+  store.awake?.(true); // keep the laptop screen on during a game
   $$('.screen').forEach(s => s.classList.toggle('active', s.id === 'table'));
   const n = game.seats.length;
   seatEls.length = 0; drawers.length = n; drawers.fill(null);
@@ -326,7 +381,7 @@ function buildPanel(si) {
   holdable(plus, k => changeLife(si, +k));
   panel.append(
     h('div', { class: 'art', style: { backgroundImage: s.art ? `url("${s.art}")` : '' } }),
-    h('div', { class: 'p-head' }, h('span', { class: 'p-name' }, s.name), h('span', { class: 'p-cmd' }, s.commander), h('span', { class: 'p-flags' })),
+    h('div', { class: 'p-head' }, h('span', { class: 'p-name' }, s.name), h('span', { class: 'p-cmd' }, s.commander), h('span', { class: 'p-flags' }), h('span', { class: 'p-time' })),
     h('div', { class: 'p-life' }, minus, plus, h('div', { class: 'life-num' }), h('div', { class: 'delta' })),
     h('div', { class: 'p-foot' },
       h('button', { class: 'cmd-btn', onclick: () => openDrawer(si, 'cmd') }, 'Cmdr', h('span', { class: 'badge' })),
@@ -551,17 +606,30 @@ function renderHub() {
   tick();
 }
 
+// Everyone's clock only runs on their own turn; the totals show who is eating the night.
+function seatTotal(i) { return game.seats[i].turnMs + (i === game.turn ? turnElapsed() : 0); }
+function slowestSeat() {
+  let best = -1, bestMs = 60000; // nobody is "slowest" until someone has used a minute
+  game.seats.forEach((_, i) => { const t = seatTotal(i); if (t > bestMs) { best = i; bestMs = t; } });
+  return best;
+}
+
 function tick() {
   if (!game || !$('#table').classList.contains('active')) return;
   const hub = $('#table .hub');
   if (!hub) return;
   const te = turnElapsed();
-  const over = game.timerLimit && te > game.timerLimit * 1000;
   $$('.clock', hub).forEach(clock => clock.replaceChildren(
-    h('span', { class: 'turnclock' + (over ? ' over' : '') }, game.turn >= 0 ? fmtDur(te) : '-:--'),
-    ` / RND ${game.round} / GAME ${fmtDur(gameElapsed())}`));
-  hub.classList.toggle('over', !!over);
-  seatEls.forEach((p, i) => p && p.classList.toggle('overtime', !!over && i === game.turn));
+    h('span', { class: 'turnclock' }, game.turn >= 0 ? fmtDur(te) : '-:--'),
+    ` · round ${game.round} · game ${fmtDur(gameElapsed())}`));
+  const slow = slowestSeat();
+  seatEls.forEach((p, i) => {
+    if (!p) return;
+    const t = $('.p-time', p);
+    t.textContent = '⏳ ' + fmtDur(seatTotal(i));
+    t.classList.toggle('running', i === game.turn && !game.pausedAt);
+    p.classList.toggle('slowest', i === slow);
+  });
 }
 setInterval(tick, 500);
 
@@ -671,9 +739,19 @@ function endGameDialog() {
     title: 'End game — who won?', wide: true, body: grid,
     actions: [
       { label: 'Throw game away', cls: 'danger', fn: () => { confirmBox('Throw this game away?', 'It will not count in the stats.', 'Throw away', () => { game = null; store.set('current', null); go('home'); }); } },
-      { label: 'Save result', cls: 'gold', fn: () => { if (pick === null) { toast('Pick a winner or Draw'); return false; } finishGame(pick === 'draw' ? null : pick); } }
+      { label: 'Save', fn: () => { if (pick === null) { toast('Pick a winner or Draw'); return false; } finishGame(pick === 'draw' ? null : pick); } },
+      { label: 'Save & rematch', cls: 'gold', fn: () => { if (pick === null) { toast('Pick a winner or Draw'); return false; } finishGame(pick === 'draw' ? null : pick, true); } }
     ]
   });
+}
+
+function timeTable() {
+  const rows = game.seats.map((s, i) => ({ s, ms: seatTotal(i), turns: s.turns + (i === game.turn ? 1 : 0) })).sort((a, b) => b.ms - a.ms);
+  return h('table', { class: 'st time-table' },
+    h('tr', null, h('th', null, 'Time at the table'), h('th', { class: 'n' }, 'Total'), h('th', { class: 'n' }, 'Turns'), h('th', { class: 'n' }, 'Avg')),
+    rows.map((r, k) => h('tr', null,
+      h('td', { style: { color: r.s.color } }, (k === 0 && r.ms > 60000 ? '🐢 ' : '') + r.s.name),
+      h('td', { class: 'n' }, fmtDur(r.ms)), h('td', { class: 'n' }, r.turns), h('td', { class: 'n' }, r.turns ? fmtDur(r.ms / r.turns) : '–'))));
 }
 
 function winnerShow(si) {
@@ -684,19 +762,20 @@ function winnerShow(si) {
       mascotEl('pop'),
       h('div', { class: 'big-name', style: { color: s.color } }, s.name + ' wins!'),
       h('div', { style: { fontSize: '22px', color: 'var(--muted)' } }, s.commander || ''),
-      h('div', { style: { fontSize: '18px', color: 'var(--muted)' } }, `${game.round} round${game.round === 1 ? '' : 's'} · ${fmtDur(gameElapsed(), true)}`)),
-    actions: [{ label: 'Back to table' }, { label: 'Save game', cls: 'gold', fn: () => finishGame(si) }]
+      h('div', { style: { fontSize: '18px', color: 'var(--muted)' } }, `${game.round} round${game.round === 1 ? '' : 's'} · ${fmtDur(gameElapsed(), true)}`),
+      timeTable()),
+    actions: [{ label: 'Back to table' }, { label: 'Save', fn: () => finishGame(si) }, { label: 'Save & rematch', cls: 'gold', fn: () => finishGame(si, true) }]
   });
 }
 
-function finishGame(winnerSi) {
+function finishGame(winnerSi, again) {
   if (game.turn >= 0 && !game.pausedAt) { const c = game.seats[game.turn]; c.turns++; c.turnMs += turnElapsed(); }
   const n = game.seats.length;
   const record = {
     id: game.id, date: game.startedAt || game.createdAt, endedAt: Date.now(), durationMs: gameElapsed(),
     rounds: game.round, startLife: game.startLife, winner: winnerSi == null ? null : game.seats[winnerSi].playerId,
     players: game.seats.map((s, i) => ({
-      playerId: s.playerId, name: s.name, deckId: s.deckId, commander: s.commander, colors: s.colors,
+      playerId: s.playerId, guest: !!s.guest, name: s.name, deckId: s.deckId, commander: s.commander, colors: s.colors,
       place: i === winnerSi ? 1 : s.out ? n - s.outOrder + 1 : 2,
       out: s.out, outRound: s.outRound, outHow: s.outHow, outBy: s.outBy != null ? game.seats[s.outBy].playerId : null,
       finalLife: s.life, turns: s.turns, turnMs: s.turnMs, firstPlayer: i === game.firstSeat,
@@ -707,6 +786,7 @@ function finishGame(winnerSi) {
   saveGames();
   game = null; store.set('current', null);
   $('#modal-root').replaceChildren();
+  if (again) { toast('Saved. Rematch!'); rematch(); return; }
   go('stats');
   toast('Game saved to the stats');
 }
@@ -868,6 +948,7 @@ function renderStats() {
   }
   const P = new Map(), D = new Map();
   for (const g of list) for (const pl of g.players) {
+    if (pl.guest) continue;
     const p = P.get(pl.playerId) || { name: pl.name, games: 0, wins: 0, kills: 0, turns: 0, turnMs: 0, places: 0 };
     p.name = findPlayer(pl.playerId)?.name || pl.name;
     p.games++; if (g.winner === pl.playerId) p.wins++;
@@ -899,11 +980,11 @@ function renderStats() {
       slow ? h('div', { class: 'tile' }, h('div', { class: 'k' }, 'Slowest turns'), h('div', { class: 'v' }, slow.name), h('div', { class: 's' }, fmtDur(slow.turnMs / slow.turns) + ' a turn')) : null),
     h('div', { class: 'stat-grid' },
       h('div', { class: 'card-box' }, h('h3', null, 'Players'),
-        h('table', { class: 'st' }, h('tr', null, h('th', null, 'Player'), h('th', { class: 'n' }, 'Games'), h('th', { class: 'n' }, 'Wins'), h('th', { class: 'n' }, 'Win %'), h('th', { class: 'n' }, 'KOs'), h('th', { class: 'n' }, 'Avg turn')),
+        h('table', { class: 'st' }, h('tr', null, h('th', null, 'Player'), h('th', { class: 'n' }, 'Games'), h('th', { class: 'n' }, 'Wins'), h('th', { class: 'n' }, 'Win %'), h('th', { class: 'n' }, 'KOs'), h('th', { class: 'n' }, 'Avg turn'), h('th', { class: 'n' }, 'Total time')),
           players.map(p => h('tr', null,
             h('td', null, p.name, h('div', { class: 'bar-mini' }, h('i', { style: { width: pct(p.wins, p.games) + '%' } }))),
             h('td', { class: 'n' }, p.games), h('td', { class: 'n' }, p.wins), h('td', { class: 'n' }, pct(p.wins, p.games) + '%'),
-            h('td', { class: 'n' }, p.kills), h('td', { class: 'n' }, p.turns ? fmtDur(p.turnMs / p.turns) : '–'))))),
+            h('td', { class: 'n' }, p.kills), h('td', { class: 'n' }, p.turns ? fmtDur(p.turnMs / p.turns) : '–'), h('td', { class: 'n' }, fmtDur(p.turnMs)))))),
       h('div', { class: 'card-box' }, h('h3', null, 'Decks'),
         h('table', { class: 'st' }, h('tr', null, h('th', null, 'Commander'), h('th', { class: 'n' }, 'Games'), h('th', { class: 'n' }, 'Wins'), h('th', { class: 'n' }, 'Win %')),
           decks.map(d => h('tr', null,
@@ -936,6 +1017,7 @@ document.addEventListener('keydown', e => {
   games = (await store.get('games')) || [];
   settings = Object.assign(settings, (await store.get('settings')) || {});
   game = await store.get('current');
+  setupSeats = (settings.seats || []).map(s => (s && findPlayer(s.playerId) ? s : null));
   try { MASCOT = (await store.mascot?.()) || MASCOT; } catch {}
   $('#home-mascot').replaceChildren(mascotEl());
   renderHome();

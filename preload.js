@@ -6,5 +6,6 @@ contextBridge.exposeInMainWorld('hat', {
   autocomplete: q => ipcRenderer.invoke('scry:autocomplete', q),
   card: name => ipcRenderer.invoke('scry:named', name),
   fullscreen: () => ipcRenderer.invoke('app:fullscreen'),
-  mascot: () => ipcRenderer.invoke('app:mascot')
+  mascot: () => ipcRenderer.invoke('app:mascot'),
+  awake: on => ipcRenderer.invoke('app:awake', on)
 });

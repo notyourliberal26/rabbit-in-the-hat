@@ -1,5 +1,5 @@
 // Rabbit in the Hat: Commander Night table app (Electron main process).
-const { app, BrowserWindow, ipcMain, net, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, net, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -91,6 +91,13 @@ const MASCOT_FILES = ['mascot.webm', 'mascot.mp4', 'mascot.gif', 'mascot-animate
 ipcMain.handle('app:mascot', () => {
   const f = MASCOT_FILES.find(n => fs.existsSync(path.join(__dirname, 'assets', n)));
   return f ? '../assets/' + f : null;
+});
+// Keep the display awake while a game is on screen.
+let awakeId = null;
+ipcMain.handle('app:awake', (_e, on) => {
+  if (on && awakeId === null) awakeId = powerSaveBlocker.start('prevent-display-sleep');
+  if (!on && awakeId !== null) { powerSaveBlocker.stop(awakeId); awakeId = null; }
+  return awakeId !== null;
 });
 ipcMain.handle('app:fullscreen', e => {
   const win = BrowserWindow.fromWebContents(e.sender);
