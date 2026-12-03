@@ -9,6 +9,8 @@ A Commander Night table app for a touchscreen laptop lying in the middle of the 
 - **Night stats.** Wins, win %, knockouts, average turn time, deck records, game history.
 - **Card lookup.** Any card's image and Oracle text from Scryfall.
 
+**Table laptop install:** see [INSTALL.md](INSTALL.md): one GitHub release download, no Node needed.
+
 ## Run
 
 ```

@@ -8,7 +8,9 @@
   "scripts": {
     "start": "electron .",
     "icon": "electron tools/make-icon.js",
-    "pack": "electron-packager . \"Rabbit in the Hat\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=assets/icon.ico --ignore=^/dist --ignore=^/tools"
+    "pack": "electron-packager . \"Rabbit in the Hat\" --platform=win32 --out=dist --overwrite --asar --icon=assets/icon.ico --ignore=^/dist --ignore=^/tools --ignore=^/test-data --ignore=^/docs --ignore=^/release --arch=x64",
+    "pack:arm64": "electron-packager . \"Rabbit in the Hat\" --platform=win32 --out=dist --overwrite --asar --icon=assets/icon.ico --ignore=^/dist --ignore=^/tools --ignore=^/test-data --ignore=^/docs --ignore=^/release --arch=arm64",
+    "release": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/release.ps1"
   },
   "devDependencies": {
     "@electron/packager": "^18.3.6",
