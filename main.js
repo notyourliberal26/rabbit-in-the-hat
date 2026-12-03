@@ -86,6 +86,12 @@ ipcMain.handle('scry:named', async (_e, name) => {
   if (r.object === 'error') return { error: r.details || 'Card not found' };
   return r;
 });
+// The mascot: an animated file wins over the still one if it has been dropped into assets/.
+const MASCOT_FILES = ['mascot.webm', 'mascot.mp4', 'mascot.gif', 'mascot-animated.webp', 'mascot.webp'];
+ipcMain.handle('app:mascot', () => {
+  const f = MASCOT_FILES.find(n => fs.existsSync(path.join(__dirname, 'assets', n)));
+  return f ? '../assets/' + f : null;
+});
 ipcMain.handle('app:fullscreen', e => {
   const win = BrowserWindow.fromWebContents(e.sender);
   win.setFullScreen(!win.isFullScreen());

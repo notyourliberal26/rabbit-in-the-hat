@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https://cards.scryfall.io https://*.scryfall.io; style-src 'self' 'unsafe-inline'; font-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https://cards.scryfall.io https://*.scryfall.io; style-src 'self' 'unsafe-inline'; font-src 'self'; media-src 'self'">
 <title>Rabbit in the Hat</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -10,18 +10,20 @@
 <div id="app">
 
   <section id="home" class="screen active">
-    <div class="home-wrap">
-      <img class="home-logo" src="logo.svg" alt="">
-      <h1 class="brand">Rabbit in the Hat</h1>
-      <p class="tagline">Commander Night. Pull a game out of the hat.</p>
-      <div class="home-buttons">
-        <button class="big gold" data-go="setup">New game</button>
-        <button class="big" id="resume-btn" hidden>Resume game</button>
-        <button class="big" data-go="roster">Roster &amp; decks</button>
-        <button class="big" data-go="stats">Night stats</button>
-        <button class="big" data-action="lookup">Card lookup</button>
+    <div class="home-grid">
+      <div class="home-mascot mascot-slot" id="home-mascot"></div>
+      <div class="home-side">
+        <div class="kicker">Commander night // table tool</div>
+        <h1 class="brand">Rabbit<br>in the hat</h1>
+        <nav class="home-menu">
+          <button class="menu-item primary" data-go="setup"><span class="idx">01</span><span class="lbl">New game</span></button>
+          <button class="menu-item" id="resume-btn" hidden><span class="idx">&gt;&gt;</span><span class="lbl">Resume game</span></button>
+          <button class="menu-item" data-go="roster"><span class="idx">02</span><span class="lbl">Roster &amp; decks</span></button>
+          <button class="menu-item" data-go="stats"><span class="idx">03</span><span class="lbl">Night stats</span></button>
+          <button class="menu-item" data-action="lookup"><span class="idx">04</span><span class="lbl">Card lookup</span></button>
+        </nav>
+        <p class="hint">F11 or <button class="link" data-action="fullscreen">tap here</button> for full screen</p>
       </div>
-      <p class="hint">F11 or <button class="link" data-action="fullscreen">tap here</button> for full screen</p>
     </div>
   </section>
 

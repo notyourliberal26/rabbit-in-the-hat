@@ -26,7 +26,14 @@ npm run pack
 
 Makes `dist\Rabbit in the Hat-win32-x64\Rabbit in the Hat.exe`; copy that folder to the laptop.
 
+## Mascot
+
+The mascot shows on the home screen, in the middle of the table and on the first-player / winner screens.
+Drop an animated version into `assets/` and it is used instead of the still `mascot.webp`, first match wins:
+`mascot.webm`, `mascot.mp4`, `mascot.gif`, `mascot-animated.webp`. Videos loop muted. A transparent or black
+background works best. Then run `npm run icon` only if the still image changes.
+
 ## Other scripts
 
-- `npm run icon` redraws `assets/icon.png` / `icon.ico` from `renderer/logo.svg`.
+- `npm run icon` redraws `assets/icon.png` / `icon.ico` from `assets/mascot.webp`.
 - Quiet test launch: set `RABBIT_USERDATA` (separate data folder) and `RABBIT_TEST_BOUNDS=x,y,w,h` (opens there without taking focus).

@@ -1,19 +1,19 @@
-// Renders renderer/logo.svg into assets/icon.png and assets/icon.ico.
+// Renders assets/mascot.webp into assets/icon.png and assets/icon.ico.
 // Run with: npm run icon
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const svg = fs.readFileSync(path.join(root, 'renderer', 'logo.svg'), 'utf8');
+const art = fs.readFileSync(path.join(root, 'assets', 'mascot.webp'));
 
 async function render(win, size, tile) {
   const bg = tile
-    ? `<div style="position:absolute;inset:${size * 0.02}px;border-radius:${size * 0.22}px;background:radial-gradient(circle at 50% 35%,#3b1f55,#140b20 75%)"></div>`
+    ? `<div style="position:absolute;inset:0;border-radius:${size * 0.18}px;background:#000"></div>`
     : '';
   const html = `<html><body style="margin:0;width:${size}px;height:${size}px;overflow:hidden;background:transparent">
-    ${bg}<img src="data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}"
-    style="position:absolute;left:${size * 0.06}px;top:${size * 0.04}px;width:${size * 0.88}px;height:${size * 0.88}px"></body></html>`;
+    ${bg}<img src="data:image/webp;base64,${art.toString('base64')}"
+    style="position:absolute;left:0;top:0;width:${size}px;height:${size}px;border-radius:${size * 0.18}px"></body></html>`;
   win.setContentSize(size, size);
   await win.loadURL('data:text/html;base64,' + Buffer.from(html).toString('base64'));
   await new Promise(r => setTimeout(r, 150));
@@ -45,7 +45,6 @@ app.whenReady().then(async () => {
   fs.mkdirSync(path.join(root, 'assets'), { recursive: true });
   fs.writeFileSync(path.join(root, 'assets', 'icon.png'), pngs[pngs.length - 1][1]);
   fs.writeFileSync(path.join(root, 'assets', 'icon.ico'), ico(pngs));
-  fs.writeFileSync(path.join(root, 'assets', 'logo-512.png'), await render(win, 512, false));
   console.log('icons written');
   app.quit();
 });

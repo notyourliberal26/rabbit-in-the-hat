@@ -10,7 +10,8 @@ const store = window.hat || {
   fullscreen: async () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())
 };
 
-const COLORS = ['#ffb0d6', '#b9a6ff', '#ffd877', '#9be37b', '#7cc8ff', '#ff9f5a', '#ff6b84', '#5fe0c8', '#e7a6ff', '#c9d16a'];
+// mana-glow colors from the mascot's cards, plus a few extras
+const COLORS = ['#f4ecd0', '#2f8cff', '#b14dff', '#ff1a35', '#3ddc5a', '#ffcf3a', '#ff7a1a', '#22d3c5', '#ff4fd8', '#9a918c'];
 const uid = () => Math.random().toString(36).slice(2, 10);
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -58,6 +59,23 @@ function holdable(el, fn) {
   el.addEventListener('contextmenu', e => e.preventDefault());
 }
 
+// The mascot: a looping video if an animated file is in assets/, otherwise the still image.
+let MASCOT = '../assets/mascot.webp';
+function mascotEl(cls = '') {
+  if (/\.(webm|mp4)$/i.test(MASCOT)) {
+    const v = h('video', { class: 'mascot ' + cls, src: MASCOT, autoplay: true, loop: true, muted: true, playsinline: true });
+    v.muted = true;
+    return v;
+  }
+  return h('img', { class: 'mascot ' + cls, src: MASCOT, alt: '' });
+}
+// a jolt on the table mascot when something big happens
+function mascotJolt() {
+  const m = $('#table .hub-mascot');
+  if (!m) return;
+  m.classList.remove('jolt'); void m.offsetWidth; m.classList.add('jolt');
+}
+
 const pips = colors => h('span', { class: 'pips' }, (colors && colors.length ? colors : ['C']).map(c => h('i', { class: 'pip ' + c })));
 
 // ---------- data ----------
@@ -94,7 +112,7 @@ document.addEventListener('contextmenu', e => { if (!e.target.closest('input')) 
 function renderHome() {
   const r = $('#resume-btn');
   r.hidden = !game;
-  if (game) r.textContent = 'Resume game · ' + game.seats.map(s => s.name).join(', ');
+  if (game) $('.lbl', r).textContent = 'Resume: ' + game.seats.map(s => s.name).join(', ');
 }
 $('#resume-btn').addEventListener('click', () => { if (game) openTable(); });
 
@@ -148,7 +166,7 @@ function geometry(n) {
 }
 
 // Builds the grid; cell(seatIndex, rot) makes each seat's element, hub is the middle strip.
-function buildTable(n, cell, hub, hubSize = '78px') {
+function buildTable(n, cell, hub, hubSize = '94px') {
   const g = geometry(n);
   const cols = [g.left ? '21%' : null, '1fr', g.right ? '21%' : null].filter(Boolean).join(' ');
   const tbl = h('div', { class: 'tbl', style: { gridTemplateColumns: cols } });
@@ -183,7 +201,7 @@ function renderSetup() {
   chipRow('#timer-chips', [[0, 'Off'], [120, '2 min'], [180, '3 min'], [300, '5 min']], settings.timer, v => (settings.timer = v));
 
   const map = $('#seatmap'); map.innerHTML = '';
-  const laptop = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--faint)', fontSize: '18px', border: '2px dashed var(--line)', borderRadius: '14px' } }, '💻 laptop');
+  const laptop = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', fontFamily: 'var(--mono)', fontSize: '15px', letterSpacing: '.2em', border: '2px dashed var(--dim)' } }, '[ LAPTOP ]');
   map.append(buildTable(count, (si, rot) => {
     const s = setupSeats[si];
     const p = s && findPlayer(s.playerId);
@@ -315,7 +333,7 @@ function buildPanel(si) {
       h('button', { class: 'poi-btn', onclick: () => openDrawer(si, 'poison') }, 'Poison', h('span', { class: 'badge' })),
       h('button', { onclick: () => openDrawer(si, 'more') }, 'More'),
       h('span', { class: 'grow' }),
-      h('button', { class: 'done-btn', onclick: () => passTurn() }, 'Done ▸'))
+      h('button', { class: 'done-btn', onclick: () => passTurn() }, 'Done >'))
   );
   return panel;
 }
@@ -418,6 +436,7 @@ function knockOut(si, how, by) {
   pushUndo('ko' + si + Date.now());
   const s = game.seats[si];
   s.out = true; s.outHow = how; s.outBy = by; s.outRound = game.round; s.outOrder = ++game.outCount;
+  mascotJolt();
   if (game.monarch === si) game.monarch = by;
   drawers[si] = null; renderDrawerShell(si);
   const alive = game.seats.filter(x => !x.out);
@@ -503,16 +522,16 @@ function renderDrawer(si) {
 function buildHub() {
   return h('div', { class: 'hub' },
     h('div', { class: 'hub-left' },
-      h('button', { onclick: openMenu, title: 'Menu' }, h('img', { src: 'logo.svg', alt: '' })),
+      h('button', { onclick: openMenu, title: 'Menu' }, 'Menu'),
       h('button', { onclick: undo, title: 'Undo' }, '↶'),
       h('button', { class: 'pause-btn', onclick: togglePause }, '⏸')),
     h('div', { class: 'mid' },
-      h('div', { class: 'who flip' }),
-      h('div', { class: 'who main' }),
-      h('div', { class: 'clock' })),
+      h('div', { class: 'mid-side' }, h('div', { class: 'who flip' }), h('div', { class: 'clock flip' })),
+      h('div', { class: 'hub-mascot' }, mascotEl()),
+      h('div', { class: 'mid-side' }, h('div', { class: 'who main' }), h('div', { class: 'clock main' }))),
     h('div', { class: 'hub-right' },
       h('button', { onclick: openLookup, title: 'Card lookup' }, '🔍'),
-      h('button', { class: 'pass', onclick: () => passTurn() }, 'Pass turn ▸')));
+      h('button', { class: 'pass', onclick: () => passTurn() }, 'Pass turn >')));
 }
 
 function now() { return game.pausedAt || Date.now(); }
@@ -538,10 +557,10 @@ function tick() {
   if (!hub) return;
   const te = turnElapsed();
   const over = game.timerLimit && te > game.timerLimit * 1000;
-  const clock = $('.clock', hub);
-  clock.replaceChildren(
-    h('span', { class: 'turnclock' + (over ? ' over' : '') }, game.turn >= 0 ? fmtDur(te) : '–:––'),
-    `  ·  round ${game.round}  ·  game ${fmtDur(gameElapsed())}`);
+  $$('.clock', hub).forEach(clock => clock.replaceChildren(
+    h('span', { class: 'turnclock' + (over ? ' over' : '') }, game.turn >= 0 ? fmtDur(te) : '-:--'),
+    ` / RND ${game.round} / GAME ${fmtDur(gameElapsed())}`));
+  hub.classList.toggle('over', !!over);
   seatEls.forEach((p, i) => p && p.classList.toggle('overtime', !!over && i === game.turn));
 }
 setInterval(tick, 500);
@@ -581,7 +600,7 @@ function passTurn(skipUndo) {
 function chooseFirst() {
   const m = modal({
     title: 'Who goes first?', closable: true,
-    body: h('div', { class: 'hat-show' }, h('img', { src: 'logo.svg', alt: '' }), h('p', { style: { fontSize: '20px', margin: 0 } }, 'Pull a name out of the hat, or tap your own panel.')),
+    body: h('div', { class: 'hat-show' }, mascotEl(), h('p', { style: { fontSize: '20px', margin: 0 } }, 'Pull a name out of the hat, or tap your own panel.')),
     actions: [
       { label: 'I\'ll tap a panel', fn: () => { pickMode = true; game.seats.forEach((_, i) => renderPanel(i)); } },
       { label: '🎩 Pull from the hat', cls: 'gold', fn: () => hatSpin() }
@@ -662,7 +681,7 @@ function winnerShow(si) {
   modal({
     title: '', closable: true, rot: seatRot(si) === 180 ? 180 : 0,
     body: h('div', { class: 'hat-show' },
-      h('img', { class: 'pop', src: 'logo.svg', alt: '' }),
+      mascotEl('pop'),
       h('div', { class: 'big-name', style: { color: s.color } }, s.name + ' wins!'),
       h('div', { style: { fontSize: '22px', color: 'var(--muted)' } }, s.commander || ''),
       h('div', { style: { fontSize: '18px', color: 'var(--muted)' } }, `${game.round} round${game.round === 1 ? '' : 's'} · ${fmtDur(gameElapsed(), true)}`)),
@@ -817,7 +836,7 @@ function editDeck(p, d, done) {
 function renderRoster() {
   const list = $('#roster-list');
   if (!roster.players.length) {
-    list.replaceChildren(h('div', { class: 'empty' }, h('img', { src: 'logo.svg', alt: '' }), h('p', null, 'No one in the hat yet. Add your regulars and their decks.')));
+    list.replaceChildren(h('div', { class: 'empty' }, mascotEl(), h('p', null, 'No one in the hat yet. Add your regulars and their decks.')));
     return;
   }
   list.replaceChildren(...roster.players.map(p => h('div', { class: 'player-card', style: { '--pc': p.color } },
@@ -844,7 +863,7 @@ function renderStats() {
   }
   const body = $('#stats-body');
   if (!list.length) {
-    body.replaceChildren(h('div', { class: 'empty' }, h('img', { src: 'logo.svg', alt: '' }), h('p', null, 'No games yet. Finish a game and it lands here.')));
+    body.replaceChildren(h('div', { class: 'empty' }, mascotEl(), h('p', null, 'No games yet. Finish a game and it lands here.')));
     return;
   }
   const P = new Map(), D = new Map();
@@ -917,5 +936,7 @@ document.addEventListener('keydown', e => {
   games = (await store.get('games')) || [];
   settings = Object.assign(settings, (await store.get('settings')) || {});
   game = await store.get('current');
+  try { MASCOT = (await store.mascot?.()) || MASCOT; } catch {}
+  $('#home-mascot').replaceChildren(mascotEl());
   renderHome();
 })();
