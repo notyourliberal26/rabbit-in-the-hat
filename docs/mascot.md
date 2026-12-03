@@ -43,7 +43,7 @@ All coordinates are in master pixels. Draw order, back to front:
 The scheduler picks a move 20–45 s into a visible idle, never the same one twice in a row. It weighs only the
 moves that can play (glare 25, card trick 25). Yawn (30) and hat surprise (20) come in once their art exists.
 
-Motion modes come from `settings.mascotMotion`:
+Motion modes come from `settings.mascotMotion` (default `full`):
 
 - `auto`: full, or gentle under prefers-reduced-motion
 - `full`

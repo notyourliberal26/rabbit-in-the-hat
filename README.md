@@ -35,8 +35,8 @@ trick. See [docs/mascot.md](docs/mascot.md) for the layers, the art still missin
 
 - Running from source, **Ctrl+Shift+M** opens a dev panel: play any move, replay the entrance, frame stats,
   and switch motion between auto / full / gentle / still (saved in settings).
-- With Windows "Animation effects" off (prefers-reduced-motion) the mascot goes gentle: breathing, blinks and
-  card float only. Set motion to `full` in the dev panel to override.
+- The mascot runs full motion by default, even with Windows "Animation effects" off. `auto` in the dev panel
+  makes it follow that setting instead (gentle: breathing, blinks and card float only).
 - A finished video still wins: drop `mascot.webm` or `mascot.mp4` into `assets/` and it plays instead of the rig.
 
 ## Other scripts

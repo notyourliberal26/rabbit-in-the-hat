@@ -89,7 +89,7 @@ const pips = colors => h('span', { class: 'pips' }, (colors && colors.length ? c
 let roster = { players: [] };
 let games = [];
 let game = null;
-let settings = { life: 40, count: 4 };
+let settings = { life: 40, count: 4, mascotMotion: 'full' };   // mascot always full motion unless changed in the dev panel
 
 const findPlayer = id => roster.players.find(p => p.id === id);
 const findDeck = (p, id) => p && p.decks.find(d => d.id === id);
