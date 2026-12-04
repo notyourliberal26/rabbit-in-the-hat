@@ -46,10 +46,18 @@ function toast(msg) {
 
 // Press-and-hold repeats, for life buttons and counters. One handler per finger.
 function holdable(el, fn) {
+  // fn() usually re-renders the drawer, which removes this very button from the page. A removed element
+  // never gets its pointerup, so the release is also watched on the window; otherwise the repeat never ends.
   let t1, t2;
-  const stop = () => { clearTimeout(t1); clearInterval(t2); };
+  const ends = ['pointerup', 'pointercancel', 'blur'];
+  const stop = () => {
+    clearTimeout(t1); clearInterval(t2); t1 = t2 = null;
+    ends.forEach(ev => window.removeEventListener(ev, stop, true));
+  };
   el.addEventListener('pointerdown', e => {
     e.preventDefault();
+    stop();
+    ends.forEach(ev => window.addEventListener(ev, stop, true));
     el.setPointerCapture?.(e.pointerId);
     fn(1);
     let n = 0;
