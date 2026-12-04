@@ -1,15 +1,15 @@
 # Installing Rabbit in the Hat on another Windows PC
 
 Written so Claude (or a person) on the table laptop can follow it. Nothing needs installing besides the app itself:
-no Node, no npm. The repo is private, so the GitHub CLI must be signed in to the account that owns it.
+no Node, no npm, no GitHub account. The repo is public.
 
-## Steps
+**By hand:** open https://github.com/notyourliberal26/rabbit-in-the-hat/releases/latest, download the
+`win-x64` zip (`win-arm64` for Snapdragon laptops), Extract All, and run `Rabbit in the Hat.exe`.
 
-1. Make sure the GitHub CLI is installed and signed in:
-   ```powershell
-   gh auth status
-   ```
-   If `gh` is missing: `winget install GitHub.cli`, then `gh auth login` (the person signs in themselves).
+## Steps (for Claude)
+
+1. Nothing to sign in to. If `gh` is installed it can be used for step 2; otherwise use the
+   `Invoke-WebRequest` line below.
 
 2. Download the build for this PC's processor. On a Snapdragon / ARM laptop `$env:PROCESSOR_ARCHITECTURE` is
    `ARM64`; otherwise it is `AMD64` (use x64).
@@ -17,6 +17,10 @@ no Node, no npm. The repo is private, so the GitHub CLI must be signed in to the
    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
    $dl = Join-Path $env:TEMP 'rabbit-dl'; New-Item -ItemType Directory -Force $dl | Out-Null
    gh release download --repo notyourliberal26/rabbit-in-the-hat --pattern "*win-$arch.zip" --dir $dl --clobber
+   # without gh:
+   # $rel = Invoke-RestMethod https://api.github.com/repos/notyourliberal26/rabbit-in-the-hat/releases/latest
+   # $asset = $rel.assets | Where-Object name -like "*win-$arch.zip"
+   # Invoke-WebRequest $asset.browser_download_url -OutFile (Join-Path $dl $asset.name)
    ```
 
 3. Unzip into the user's programs folder. Replacing an older copy is safe: player data is not stored there.
