@@ -77,6 +77,8 @@ function mascotEl(cls = '', opts = {}) {
   }
   return h('img', { class: 'mascot ' + cls, src: MASCOT, alt: '' });
 }
+// the live rig inside the table medallion, if there is one
+const hubRig = () => $('#table .hub-mascot .rig')?._rig;
 // a jolt on the table mascot when something big happens
 function mascotJolt() {
   const m = $('#table .hub-mascot');
@@ -501,6 +503,7 @@ function knockOut(si, how, by) {
   const s = game.seats[si];
   s.out = true; s.outHow = how; s.outBy = by; s.outRound = game.round; s.outOrder = ++game.outCount;
   mascotJolt();
+  hubRig()?.react('reap');
   if (game.monarch === si) game.monarch = by;
   drawers[si] = null; renderDrawerShell(si);
   const alive = game.seats.filter(x => !x.out);
@@ -612,6 +615,7 @@ function renderHub() {
   $('.who.main', hub).style.color = cur ? cur.color : '';
   hub.classList.toggle('paused', !!game.pausedAt);
   $('.pause-btn', hub).textContent = game.pausedAt ? '▶' : '⏸';
+  hubRig()?.focus(cur && !cur.out ? cur.colors : []);   // the active player's mana cards glow
   tick();
 }
 
@@ -765,10 +769,12 @@ function timeTable() {
 
 function winnerShow(si) {
   const s = game.seats[si];
+  const win = mascotEl('pop', { entrance: false, personality: false });
+  win._rig?.focus(s.colors); win._rig?.react('orbit'); win._rig?.react('surge');
   modal({
     title: '', closable: true, rot: seatRot(si) === 180 ? 180 : 0,
     body: h('div', { class: 'hat-show' },
-      mascotEl('pop', { entrance: false }),
+      win,
       h('div', { class: 'big-name', style: { color: s.color } }, s.name + ' wins!'),
       h('div', { style: { fontSize: '22px', color: 'var(--muted)' } }, s.commander || ''),
       h('div', { style: { fontSize: '18px', color: 'var(--muted)' } }, `${game.round} round${game.round === 1 ? '' : 's'} · ${fmtDur(gameElapsed(), true)}`),

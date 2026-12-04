@@ -334,6 +334,8 @@ input { font: inherit; }
   position: absolute; width: 156px; height: 156px; left: 0; top: 50%; transform: translateY(-50%);
   border-radius: 50%; background: #000; object-fit: cover; overflow: hidden; box-shadow: 0 0 0 3px #000;
 }
+.hub-mascot > .rig { pointer-events: auto; cursor: pointer; }   /* tap the rabbit for a trick */
+.rig { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .hub-mascot.jolt > .mascot, .hub-mascot.jolt > .rig { animation: jolt .55s ease-in-out; }
 .hub-mascot.jolt::before { animation: spin 8s linear infinite, flare .55s ease-out; }
 @keyframes flare { 40% { filter: blur(10px) brightness(1.8); transform: scale(1.15); } }

@@ -56,6 +56,7 @@
       return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }`;
   const FS_BASE = `precision mediump float; varying vec2 uv; uniform sampler2D tex;
     uniform float lift, tilt, brim, aura, reveal, time, earAng; uniform vec2 neck, earPivot; uniform vec4 body, ear;
+    uniform vec4 holes[5];   // card homes: x, y, radius (uv), how far the card is away (0..1)
     ${NOISE}
     vec2 rot(vec2 p, vec2 c, float a){ vec2 r = p - c; return c + vec2(r.x * cos(a) - r.y * sin(a), r.x * sin(a) + r.y * cos(a)); }
     void main(){
@@ -70,6 +71,12 @@
       vec4 c = texture2D(tex, q);
       float smoke = clamp((c.r - max(c.g, c.b)) * 2.4, 0.0, 1.0);
       c.rgb += c.rgb * smoke * aura;
+      // where a card has left its spot, its painted aura would hang there like a ghost: sink it into dark smoke
+      for (int i = 0; i < 5; i++) {
+        float k = holes[i].w * smoothstep(holes[i].z, holes[i].z * 0.45, length((uv - holes[i].xy) * vec2(1.0, 1.0)));
+        float n = vnoise(uv * 14.0 + time * 0.4);
+        c.rgb = mix(c.rgb, vec3(0.16, 0.015, 0.03) * (0.6 + 0.8 * n) + c.rgb * 0.1, k * 0.92);
+      }
       // entrance: everything above a noisy line rising from the bottom is still smoke-dark
       float line = 1.08 - reveal * 1.16 + (vnoise(vec2(uv.x * 9.0, time * 1.5)) - 0.5) * 0.05;
       float vis = smoothstep(line - 0.015, line + 0.015, uv.y);
@@ -103,8 +110,11 @@
   const CARD_COLORS = {
     white: [1.0, 0.86, 0.62], blue: [0.25, 0.5, 1.0], skull: [0.7, 0.3, 1.0], green: [0.35, 0.95, 0.35], red: [1.0, 0.15, 0.2]
   };
-  const ACTIONS = { glare: 2.5, cardTrick: 4.0 };          // seconds; these work on the layers we have
-  const WEIGHTS = { glare: 25, cardTrick: 25 };            // brief weights; yawn 30 / hatSurprise 20 wait on art
+  // seconds; these work on the layers we have.  reap is event-only (a player knocked out), never random.
+  const ACTIONS = { glare: 2.5, cardTrick: 4.0, orbit: 4.0, surge: 3.0, reap: 3.0 };
+  const WEIGHTS = { glare: 25, cardTrick: 25, orbit: 20, surge: 20 };   // yawn 30 / hatSurprise 20 wait on art
+  // mana color letters (Scryfall color identity) -> the card that stands for it
+  const COLOR_CARD = { W: 'white', U: 'blue', B: 'skull', R: 'red', G: 'green' };
   const MISSING = { yawn: 'mouth + paw poses', hatSurprise: 'separate wearable hat, paws and the baby rabbit' };
 
   // piecewise eased keyframes: keys(p, [[p0, v0], [p1, v1], ...]) with p in 0..1
@@ -130,7 +140,15 @@
     const canvas = document.createElement('canvas');
     el.append(fallback, canvas);
 
-    const api = { el, play, entrance: () => !gentle && !still && startEntrance(), destroy, stats, mode, get state() { return state; } };
+    const api = { el, play, entrance: () => !gentle && !still && startEntrance(), destroy, stats, mode, get state() { return state; },
+      // react: play a move now, or as soon as the current one ends (events from the game; at most 3 waiting)
+      react(name) { if (gentle || still || !ACTIONS[name]) return; if (pending.length < 3) pending.push(name); },
+      // poke: a tap on the rabbit plays a random move, unless one is already running
+      poke() { if (!gentle && !still && A && state === 'idle' && !pending.length) play(pickAction()); },
+      // focus: brighten the cards of these mana colors (e.g. the active player's commander), [] to clear
+      focus(colors) { focusSet = new Set((colors || []).map(c => COLOR_CARD[c]).filter(Boolean)); } };
+    let pending = [], focusSet = new Set();
+    el.addEventListener('pointerdown', () => api.poke());
     let gl, progs, tex = {}, buf, A, raf = 0, destroyed = false;
     let state = 'loading', clock = 0, last = 0, visible = true, goneFor = 0;
     let action = null, nextActionAt = rand(20, 45), lastAction = '', firstTrick = true;
@@ -235,7 +253,9 @@
       if (action && clock - action.t0 >= action.dur) {
         lastAction = action.name; action = null; state = 'idle'; nextActionAt = clock + rand(20, 45);
       }
+      if (state === 'idle' && pending.length) play(pending.shift());
       if (state === 'idle' && o.personality && clock >= nextActionAt) play(pickAction());
+      for (const c of A.cards) c.f = (c.f || 0) + ((focusSet.has(c.n) ? 1 : 0) - (c.f || 0)) * Math.min(1, dt * 2.5);
       // blinks every 3-7 s, 180 ms, never during the entrance
       if (blinkT < 0 && clock >= blinkAt && state !== 'entrance') { blinkT = 0; }
       if (blinkT >= 0) { blinkT += dt; if (blinkT > 0.18) { blinkT = -1; blinkAt = clock + rand(3, 7); } }
@@ -295,7 +315,24 @@
       let aura = 0.16 + 0.1 * Math.sin(TAU * t / 6) + 0.14 * cardsUp;
       let eye = 0.22 + 0.08 * Math.sin(t * 1.3);
       let lid = blinkT >= 0 ? Math.sin(Math.PI * clamp01(blinkT / 0.18)) : 0;
-      let reveal = 1;
+      let reveal = 1, ring = 0;
+      const C0 = 627, C1 = 560;                           // orbit centre, roughly the rabbit's face
+      const ember = (x, y, vx, vy, max, size, color) => sparks.push({ x, y, vx, vy, life: 0, max, size, color });
+      if (is('surge')) {
+        // hellfire surge: smoke flares, the summoning circle lights, embers burst upward, eyes blaze
+        const g = env(at, 0, 0.6, 1.8, 3.0);
+        aura += 1.1 * g; eye += 1.0 * g; lift += 0.006 * g; ring = 0.85 * g; earAng -= 0.08 * g;
+        if (at < 1.9 && Math.random() < 0.9) {
+          const ang = rand(0, TAU), rad = rand(380, 600);
+          ember(C0 + Math.cos(ang) * rad, 700 + Math.sin(ang) * rad * 0.7, rand(-25, 25), rand(-260, -120), rand(0.8, 1.6), rand(14, 30), Math.random() < .7 ? [1, .25, .1] : [1, .6, .2]);
+        }
+      }
+      if (is('reap')) {
+        // a player is out: the skull card swells in purple, the others dim, the rabbit stares
+        const g = env(at, 0, 0.4, 2.0, 3.0);
+        lid = Math.max(lid, 0.3 * g); eye += 1.4 * g; aura += 0.5 * g; lift -= 0.01 * g;
+      }
+      if (is('orbit')) eye += 0.4 * env(at, 0, 0.5, 3.2, 4.0);
 
       if (ent) {
         // empty-hat-first reveal, energy gathers at the opening, rabbit springs up, cards spiral out, eyes flare
@@ -331,12 +368,21 @@
       gl.uniform4f(B.u.ear, ear.cx / SIZE, ear.cy / SIZE, ear.rx / SIZE, ear.ry / SIZE);
       gl.uniform2f(B.u.earPivot, ear.pivot[0] / SIZE, ear.pivot[1] / SIZE);
       gl.uniform1f(B.u.earAng, earAng);
+      const holes = new Float32Array(20);
+      A.cards.forEach((c, i) => {
+        let away = 0;
+        if (is('orbit')) away = env(at, 0.35, 0.9, 3.1, 3.7);
+        if (is('cardTrick') && action.card === c.n) away = E.inOut(seg(at, 0.7, 1.5)) * (1 - E.inOut(seg(at, 3.1, 4.0)));
+        if (ent) away = Math.max(away, 1 - E.out(seg(et, 1.0 + i * 0.1, 1.5 + i * 0.1)));
+        holes.set([c.cx / SIZE, c.cy / SIZE, 195 / SIZE, away], i * 4);
+      });
+      gl.uniform4fv(B.u['holes[0]'], holes);
       quad([0, 0, SIZE, SIZE], [0, 0], 0, 0, 0, 1);
 
       // summoning circle under the big hat while the entrance gathers
-      if (ent && et < 1.8) {
+      if ((ent && et < 1.8) || ring > 0.01) {
         const P = progs.ring; gl.useProgram(P.p); gl.blendFunc(gl.ONE, gl.ONE);
-        gl.uniform1f(P.u.alpha, env(et, 0, 0.3, 0.9, 1.8)); gl.uniform1f(P.u.time, t);
+        gl.uniform1f(P.u.alpha, ent ? env(et, 0, 0.3, 0.9, 1.8) : ring); gl.uniform1f(P.u.time, t);
         const base = rig.hatBase || [627, 1165, 430, 72];
         quad([base[0] - base[2], base[1] - base[3], base[2] * 2, base[3] * 2], [base[0], base[1]], 0, 0, 0, 1);
       }
@@ -378,9 +424,30 @@
             sparks.push({ x: c.cx + dx + rand(-50, 50), y: c.cy + dy + rand(-60, 60), vx: rand(-90, 90), vy: rand(-120, 20), life: 0, max: rand(.5, 1), size: rand(14, 28), color: CARD_COLORS[c.n] });
           }
         }
+        let boost = 1, glowMul = 1;
+        if (is('orbit')) {
+          // every card sweeps once around the rabbit (a short pull in first), facing along its path, and lands home
+          const th = TAU * E.inOut(seg(at, 0.4, 3.6));
+          const rf = 1 - 0.08 * env(at, 0, 0.4, 0.5, 1.0) + 0.05 * Math.sin(Math.PI * seg(at, 0.4, 3.6));
+          const vx = c.cx - C0, vy = c.cy - C1;
+          dx += (vx * rf * Math.cos(th) - vy * rf * Math.sin(th)) - vx;
+          dy += (vx * rf * Math.sin(th) + vy * rf * Math.cos(th)) - vy;
+          ang += th;
+          glowMul += 0.6 * Math.sin(Math.PI * seg(at, 0.4, 3.6));
+          if (at > 0.5 && at < 3.5 && Math.random() < 0.18) ember(c.cx + dx, c.cy + dy, rand(-20, 20), rand(-40, 10), rand(.4, .9), rand(10, 20), CARD_COLORS[c.n]);
+        }
+        if (is('reap')) {
+          const g = env(at, 0, 0.4, 2.0, 3.0);
+          if (c.n === 'skull') { sc *= 1 + 0.35 * g; dx += (C0 - c.cx) * 0.22 * g; dy += (C1 - c.cy) * 0.22 * g; glowMul += 2.2 * g; ang -= ang * g; }
+          else { boost = 1 - 0.45 * g; glowMul *= 1 - 0.7 * g; }
+        }
+        if (is('surge')) glowMul += 0.8 * env(at, 0, 0.6, 1.8, 3.0);
+        // the active player's colors: brighter, a touch bigger; the rest dim a little while any card is focused
+        const f = c.f || 0, anyF = A.cards.reduce((mx, k) => Math.max(mx, k.f || 0), 0);
+        sc *= 1 + 0.06 * f; glowMul *= 1 + 1.1 * f - 0.4 * anyF * (1 - f); boost *= 1 - 0.2 * anyF * (1 - f);
         const pulse = 0.3 + 0.12 * Math.sin(TAU * t / c.glowPeriod + c.phase) + 0.22 * cardsUp;
-        glow(c.cx + dx, c.cy + dy, 150 * sc, CARD_COLORS[c.n], pulse * k * (dissolve > 0 ? 1 - dissolve * 0.6 : 1));
-        sprite(c.file, [c.x, c.y, c.w, c.h], [c.cx, c.cy], { dx, dy, ang, sc, alpha, dissolve, edge: CARD_COLORS[c.n] });
+        glow(c.cx + dx, c.cy + dy, 150 * sc, CARD_COLORS[c.n], pulse * glowMul * k * (dissolve > 0 ? 1 - dissolve * 0.6 : 1));
+        sprite(c.file, [c.x, c.y, c.w, c.h], [c.cx, c.cy], { dx, dy, ang, sc, alpha, dissolve, boost, edge: CARD_COLORS[c.n] });
       }
 
       // sparks
@@ -412,6 +479,7 @@
     actions: Object.keys(ACTIONS),
     missing: MISSING,
     playAll: name => [...live].forEach(r => r.play(name)),
+    reactAll: name => [...live].forEach(r => r.react(name)),
     entranceAll: () => [...live].forEach(r => r.entrance())
   };
 })();

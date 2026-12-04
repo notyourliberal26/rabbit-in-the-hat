@@ -37,11 +37,24 @@ All coordinates are in master pixels. Draw order, back to front:
 | Idle | 4.5 s loop | Follows `storyboards/idle-breathing.gif`: a small dip, inhale, a peak where the ear lifts and all five cards drift up together with a magic pulse, then exhale, ear relaxes, cards return. Each card also keeps its own small float. Plus head sway, blinks, smoke pulse and sparks. No mouth opening at the peak (frames 4–5): no mouth art. |
 | Glare | 2.5 s | The head lowers, the lids narrow the eyes, and eye glow and smoke rise, then everything returns. |
 | Card trick | 4.0 s | The head leans toward a card. That card moves to the paw, spins, dissolves in its own color, comes back and returns home. The first trick uses red. No raised paw: there is no paw layer. |
+| Card orbit | 4.0 s | Random move, and on the winner screen. All five cards pull in, sweep once around the rabbit facing along their path, and land home. Their painted auras sink into dark smoke while they are away. |
+| Hellfire surge | 3.0 s | Random move, and after the orbit when someone wins. The smoke flares, the summoning circle lights, embers burst upward, the ear lifts and the eyes blaze. |
+| Reap | 3.0 s | Never random: plays on the table medallion when a player is knocked out. The skull card swells and drifts in with a big purple glow, the other cards dim, and the rabbit stares. |
 | Yawn | 3.0 s | **Not playable:** needs mouth and paw art. |
 | Hat surprise | 6.0 s | **Not playable:** needs the wearable hat, paws and the baby rabbit. |
 
-The scheduler picks a move 20–45 s into a visible idle, never the same one twice in a row. It weighs only the
-moves that can play (glare 25, card trick 25). Yawn (30) and hat surprise (20) come in once their art exists.
+The scheduler picks a move 20–45 s into a visible idle, never the same one twice in a row: glare 25, card trick
+25, orbit 20, surge 20. Yawn (30) and hat surprise (20) come in once their art exists.
+
+Game hooks (`renderer/app.js`):
+
+- `rig.react(name)`: queues a move to play as soon as the current one ends (up to 3). Knockouts call it with
+  `'reap'`; the winner screen calls it with `'orbit'`, then `'surge'`.
+- `rig.focus(colors)`: takes Scryfall color letters (W U B R G) and brightens those cards while the others dim a
+  little. The table sets it to the active player's commander colors on every turn; the winner screen uses the
+  winner's colors.
+- Tapping a rabbit pokes it (`rig.poke()`), which plays a random move if it is idle.
+- Every mascot element carries its rig as `el._rig`.
 
 Motion modes come from `settings.mascotMotion` (default `full`):
 

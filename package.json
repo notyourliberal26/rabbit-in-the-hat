@@ -1,7 +1,7 @@
 {
   "name": "rabbit-in-the-hat",
   "productName": "Rabbit in the Hat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Commander Night table app: life, commander damage, turns, roster and stats",
   "main": "main.js",
   "private": true,
