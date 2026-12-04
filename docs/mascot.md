@@ -46,6 +46,28 @@ All coordinates are in master pixels. Draw order, back to front:
 The scheduler picks a move 20–45 s into a visible idle, never the same one twice in a row: glare 25, card trick
 25, orbit 20, surge 20. Yawn (30) and hat surprise (20) come in once their art exists.
 
+## Reactive layer (taps and the board)
+
+Short impulses that ride on top of whatever move is playing, so the rabbit answers at once even mid-move: a
+squash-and-stretch spring on the hat brim (a `squash` warp in the base shader), a hop spring for the cards, eye
+flashes, a shake, per-card flares and flicks, a heartbeat, and a lean.
+
+- **Tapping** (Hearthstone-style; the tap point is hit-tested in master pixels):
+  - a card: it spins once, pops and bursts in its own color
+  - the big hat: it thumps, the summoning circle flashes, embers shoot out of the opening
+  - the rabbit: squash, blink, embers at the finger. Taps in quick succession make it angrier: the eyes narrow,
+    the ear flattens, the smoke rises; at 4 it glares, from 6 it shakes, at 9 it erupts in a surge and calms to 3.
+    It cools off about a level a second after 2 s without taps.
+- **The board** (`rig.feel(kind, n)`, called by `boardEvent()` in app.js, which also flashes that player's board):
+  - `damage` / `cmd`: a flinch sized to the hit; 10+ within a few seconds glares, a single 10+ hit surges.
+    Commander damage also flares the red card.
+  - `heal`: the white and green cards glow and lift, the eyes soften, green and white motes rise.
+  - `poison`: the green card flares and bursts. `monarch`: the white card flares with gold sparks.
+  - `turn`: the cards hop.
+- `rig.lean(v)`: the head leans toward the active player's side of the table.
+- `rig.danger(v)`: 0..1 from the lowest life at the table (13 or less starts it). The smoke and eyes beat like a
+  heart, and more embers rise. The medallion ring also spins faster (`.hub-mascot.peril`).
+
 Game hooks (`renderer/app.js`):
 
 - `rig.react(name)`: queues a move to play as soon as the current one ends (up to 3). Knockouts call it with
@@ -53,7 +75,7 @@ Game hooks (`renderer/app.js`):
 - `rig.focus(colors)`: takes Scryfall color letters (W U B R G) and brightens those cards while the others dim a
   little. The table sets it to the active player's commander colors on every turn; the winner screen uses the
   winner's colors.
-- Tapping a rabbit pokes it (`rig.poke()`), which plays a random move if it is idle.
+- Tapping a rabbit reacts at the tap point (see the reactive layer). `rig.poke()` is a tap on the face.
 - Every mascot element carries its rig as `el._rig`.
 
 Motion modes come from `settings.mascotMotion` (default `full`):

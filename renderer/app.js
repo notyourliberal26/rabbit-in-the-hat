@@ -385,7 +385,7 @@ function openTable() {
     const panel = buildPanel(si);
     seatEls[si] = panel;
     return h('div', { class: 'seat r' + rot }, panel);
-  }, hub);
+  }, hub, 'var(--hub)');
   $('#table').replaceChildren(tbl);
   game.seats.forEach((_, si) => renderPanel(si));
   renderHub();
@@ -400,14 +400,15 @@ function buildPanel(si) {
   holdable(plus, k => changeLife(si, +k));
   panel.append(
     h('div', { class: 'art', style: { backgroundImage: s.art ? `url("${s.art}")` : '' } }),
+    // hellfire: summoning circle, rising embers, flames along the bottom, a heartbeat when low, hit flashes
+    h('div', { class: 'fx' }, h('i', { class: 'rune' }), h('i', { class: 'embers' }), h('i', { class: 'flame' }), h('i', { class: 'vig' }), h('i', { class: 'hit' })),
     h('div', { class: 'p-head' }, h('span', { class: 'p-name' }, s.name), h('span', { class: 'p-cmd' }, s.commander), h('span', { class: 'p-flags' }), h('span', { class: 'p-time' })),
     h('div', { class: 'p-life' }, minus, plus, h('div', { class: 'life-num' }), h('div', { class: 'delta' })),
     h('div', { class: 'p-foot' },
       h('button', { class: 'cmd-btn', onclick: () => openDrawer(si, 'cmd') }, 'Cmdr', h('span', { class: 'badge' })),
       h('button', { class: 'poi-btn', onclick: () => openDrawer(si, 'poison') }, 'Poison', h('span', { class: 'badge' })),
       h('button', { onclick: () => openDrawer(si, 'more') }, 'More'),
-      h('span', { class: 'grow' }),
-      h('button', { class: 'done-btn', onclick: () => passTurn() }, 'Done >'))
+      h('button', { class: 'done-btn', onclick: () => passTurn() }, h('span', null, 'Pass turn'), h('b', null, '›')))
   );
   return panel;
 }
@@ -418,6 +419,8 @@ function renderPanel(si) {
   const lethal = isLethal(s);
   p.classList.toggle('active', game.turn === si);
   p.classList.toggle('out', s.out);
+  p.classList.toggle('low', !s.out && s.life <= 10);
+  p.classList.toggle('lethal', !s.out && lethal);
   const ln = $('.life-num', p);
   ln.textContent = s.life;
   ln.classList.toggle('low', s.life <= 10 && s.life > 0);
@@ -461,6 +464,7 @@ function changeLife(si, d) {
   s.life += d;
   showDelta(si, d);
   afterChange(si);
+  boardEvent(si, d < 0 ? 'damage' : 'heal', d);
 }
 
 function afterChange(si) {
@@ -469,6 +473,31 @@ function afterChange(si) {
   renderPanel(si);
   saveGame();
   scheduleKoCheck(si);
+}
+
+// the table rabbit and the player's board react to what just happened
+function boardEvent(si, kind, n) {
+  hubRig()?.feel(kind, n);
+  const fx = $('.fx', seatEls[si]);
+  if (fx) {
+    fx.classList.remove('dmg', 'heal', 'poi', 'crown'); void fx.offsetWidth;
+    fx.classList.add({ damage: 'dmg', cmd: 'dmg', heal: 'heal', poison: 'poi', monarch: 'crown' }[kind] || 'dmg');
+  }
+  rabbitMood();
+}
+// leans toward whoever's turn it is; gets a heartbeat as someone gets close to dying
+function rabbitMood() {
+  const r = hubRig();
+  if (!r || !game) return;
+  const alive = game.seats.filter(s => !s.out);
+  const low = alive.length > 1 ? Math.min(...alive.map(s => (isLethal(s) ? 0 : s.life))) : 99;
+  r.danger(Math.max(0, Math.min(1, (13 - low) / 13)));
+  $('#table .hub-mascot')?.classList.toggle('peril', low <= 10);
+  const m = $('#table .hub-mascot'), p = seatEls[game.turn];
+  if (m && p && game.turn >= 0) {
+    const a = m.getBoundingClientRect(), b = p.getBoundingClientRect();
+    r.lean(((b.left + b.width / 2) - (a.left + a.width / 2)) / (innerWidth / 3));
+  } else r.lean(0);
 }
 
 const isLethal = s => s.life <= 0 || s.poison >= 10 || s.cmd.some(x => x >= 21);
@@ -564,19 +593,23 @@ function renderDrawer(si) {
         if (!real) return;
         pushUndo(si + ':cmd' + i);
         s.cmd[i] = next; s.life -= real; showDelta(si, -real); afterChange(si);
+        boardEvent(si, real > 0 ? 'cmd' : 'heal', real);
       }, 21);
       body.append(row);
     });
   } else if (tab === 'poison') {
     body.append(counterRow('Poison', 'var(--slime)', () => s.poison, k => {
       const next = Math.max(0, s.poison + k); if (next === s.poison) return;
+      const up = next > s.poison;
       pushUndo(si + ':poison'); s.poison = next; afterChange(si);
+      if (up) boardEvent(si, 'poison', k);
     }, 10));
   } else {
     body.append(
       counterRow('Energy', 'var(--gold)', () => s.energy, k => { pushUndo(si + ':en'); s.energy = Math.max(0, s.energy + k); afterChange(si); }),
       counterRow('Experience', 'var(--violet)', () => s.exp, k => { pushUndo(si + ':xp'); s.exp = Math.max(0, s.exp + k); afterChange(si); }),
-      h('button', { class: 'wide', onclick: () => { pushUndo('mon'); game.monarch = game.monarch === si ? null : si; game.seats.forEach((_, i) => renderPanel(i)); saveGame(); } },
+      h('button', { class: 'wide', onclick: () => { pushUndo('mon'); game.monarch = game.monarch === si ? null : si; game.seats.forEach((_, i) => renderPanel(i)); saveGame();
+        if (game.monarch === si) boardEvent(si, 'monarch'); } },
         game.monarch === si ? '👑 Give up the crown' : '👑 Become the monarch'),
       s.out ? h('button', { class: 'wide', onclick: () => revive(si) }, '↺ Bring back into the game')
         : h('button', { class: 'wide', style: { color: 'var(--pink-deep)' }, onclick: () => { drawers[si] = null; renderDrawerShell(si); askKnockout(si); } }, '💀 Knock out / concede')
@@ -624,6 +657,7 @@ function renderHub() {
   hub.classList.toggle('paused', !!game.pausedAt);
   $('.pause-btn', hub).textContent = game.pausedAt ? '▶' : '⏸';
   hubRig()?.focus(cur && !cur.out ? cur.colors : []);   // the active player's mana cards glow
+  rabbitMood();
   tick();
 }
 
@@ -684,6 +718,7 @@ function passTurn(skipUndo) {
   const prev = game.turn;
   game.turn = i; game.turnStartedAt = Date.now();
   renderPanel(prev); renderPanel(i); renderHub(); saveGame();
+  hubRig()?.feel('turn');
 }
 
 function chooseFirst() {

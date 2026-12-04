@@ -55,7 +55,7 @@
     float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }`;
   const FS_BASE = `precision mediump float; varying vec2 uv; uniform sampler2D tex;
-    uniform float lift, tilt, brim, aura, reveal, time, earAng; uniform vec2 neck, earPivot; uniform vec4 body, ear;
+    uniform float lift, tilt, brim, aura, reveal, time, earAng, squash; uniform vec2 neck, earPivot; uniform vec4 body, ear;
     uniform vec4 holes[5];   // card homes: x, y, radius (uv), how far the card is away (0..1)
     ${NOISE}
     vec2 rot(vec2 p, vec2 c, float a){ vec2 r = p - c; return c + vec2(r.x * cos(a) - r.y * sin(a), r.x * sin(a) + r.y * cos(a)); }
@@ -67,6 +67,9 @@
       float we = smoothstep(1.0, 0.45, length((uv - ear.xy) / ear.zw));
       q = rot(q, earPivot, -earAng * we);
       q.y += lift * w;
+      // squash and stretch on the hat brim (taps, flinches): squash > 0 is shorter and wider
+      q.y = brim + (q.y - brim) * (1.0 + squash * w);
+      q.x = body.x + (q.x - body.x) * (1.0 - squash * 0.6 * w);
       q = rot(q, neck, -tilt * w);
       vec4 c = texture2D(tex, q);
       float smoke = clamp((c.r - max(c.g, c.b)) * 2.4, 0.0, 1.0);
@@ -140,15 +143,82 @@
     const canvas = document.createElement('canvas');
     el.append(fallback, canvas);
 
-    const api = { el, play, entrance: () => !gentle && !still && startEntrance(), destroy, stats, mode, get state() { return state; },
+    const api = { el, play, entrance: () => !gentle && !still && startEntrance(), destroy, stats, mode, get state() { return state; }, get fx() { return fx; },   // fx: read-only, for the dev panel / tests
+
       // react: play a move now, or as soon as the current one ends (events from the game; at most 3 waiting)
       react(name) { if (gentle || still || !ACTIONS[name]) return; if (pending.length < 3) pending.push(name); },
-      // poke: a tap on the rabbit plays a random move, unless one is already running
-      poke() { if (!gentle && !still && A && state === 'idle' && !pending.length) play(pickAction()); },
+      // poke: a tap in the middle of the rabbit (same as tapping its face)
+      poke() { tapAt(627, 560); },
       // focus: brighten the cards of these mana colors (e.g. the active player's commander), [] to clear
-      focus(colors) { focusSet = new Set((colors || []).map(c => COLOR_CARD[c]).filter(Boolean)); } };
+      focus(colors) { focusSet = new Set((colors || []).map(c => COLOR_CARD[c]).filter(Boolean)); },
+      // feel: something happened on the board. kind: damage | heal | poison | cmd | monarch | turn, n: how much
+      feel,
+      // lean: -1 (left) .. 1 (right), toward the active player.  danger: 0..1, how close someone is to dying
+      lean(v) { fx.leanT = Math.max(-1, Math.min(1, v || 0)); },
+      danger(v) { fx.dangerT = clamp01(v || 0); } };
     let pending = [], focusSet = new Set();
-    el.addEventListener('pointerdown', () => api.poke());
+    // the reactive layer: short impulses that ride on top of whatever move is playing (taps and board events)
+    const fx = { sq: 0, sqV: 0, hop: 0, hopV: 0, eyeKick: 0, heal: 0, hat: 0, shake: 0, annoy: 0, lastTap: -9,
+      danger: 0, dangerT: 0, lean: 0, leanT: 0, hurt: 0, bigAt: -99 };
+    const kick = v => { fx.sqV += v; };
+    const burst = (x, y, n, color, speed = 160) => {
+      for (let i = 0; i < n; i++) {
+        const a = rand(0, TAU), v = rand(0.4, 1) * speed;
+        sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40, life: 0, max: rand(0.4, 0.9), size: rand(10, 22), color });
+      }
+    };
+    const cardBy = n => A && A.cards.find(c => c.n === n);
+    function flare(n, amt = 1) { const c = cardBy(n); if (c) c.fl = Math.min(1.5, (c.fl || 0) + amt); return c; }
+    function flick(c) {
+      c.flick = 0; c.flickDir = c.cx < 627 ? -1 : 1; c.fl = Math.min(1.5, (c.fl || 0) + 1);
+      burst(c.px ?? c.cx, c.py ?? c.cy, 14, CARD_COLORS[c.n], 260);
+    }
+    // a tap at master coordinates: a card spins, the hat thumps, the rabbit gets more and more annoyed (Hearthstone-style)
+    function tapAt(x, y) {
+      if (gentle || still || !A || state === 'entrance') return;
+      burst(x, y, 5, [1, 0.4, 0.15], 120);
+      const busy = action && (action.name === 'orbit' || action.name === 'cardTrick');
+      const card = !busy && A.cards.find(c => c.px != null && Math.hypot(x - c.px, y - c.py) < Math.max(c.w, c.h) * 0.42 * (c.psc || 1));
+      if (card) { flick(card); kick(0.5); return; }
+      if (y > A.m.rig.brimY + 20) {
+        fx.hat = 1; kick(1.3);
+        const [hx, hy] = A.m.rig.hatOpening;
+        for (let i = 0; i < 16; i++) sparks.push({ x: hx + rand(-170, 170), y: hy + rand(-10, 30), vx: rand(-40, 40), vy: rand(-320, -140), life: 0, max: rand(0.6, 1.3), size: rand(12, 26), color: Math.random() < 0.7 ? [1, 0.25, 0.1] : [1, 0.6, 0.2] });
+        return;
+      }
+      fx.annoy = Math.min(10, fx.annoy + 1); fx.lastTap = clock;
+      kick(1.1 + fx.annoy * 0.08); blinkT = 0; fx.eyeKick += 0.25;
+      const a = Math.round(fx.annoy);
+      if (a === 4) api.react('glare');
+      if (a >= 6) fx.shake = Math.min(1.2, 0.6 + (a - 6) * 0.2);
+      if (a >= 9) { api.react('surge'); fx.annoy = 3; }
+    }
+    function feel(kind, n = 1) {
+      if (gentle || still || !A) return;
+      n = Math.abs(n) || 1;
+      if (kind === 'damage' || kind === 'cmd') {
+        kick(0.45 + Math.min(n, 10) * 0.1); fx.eyeKick += 0.35; fx.shake = Math.max(fx.shake, Math.min(0.5, n * 0.06));
+        fx.hurt += n;
+        if (kind === 'cmd') flare('red', 0.8);
+        if (fx.hurt >= 10 && clock - fx.bigAt > 6) { fx.bigAt = clock; fx.hurt = 0; api.react(n >= 10 ? 'surge' : 'glare'); }
+      } else if (kind === 'heal') {
+        fx.heal = Math.min(1, fx.heal + 0.3); flare('white', 0.4); flare('green', 0.4);
+      } else if (kind === 'poison') {
+        const c = flare('green', 1); fx.eyeKick += 0.3; kick(0.4);
+        if (c) burst(c.px ?? c.cx, c.py ?? c.cy, 10, [0.35, 1, 0.3], 180);
+      } else if (kind === 'monarch') {
+        const c = flare('white', 1.2); kick(0.6);
+        if (c) burst(c.px ?? c.cx, c.py ?? c.cy, 18, [1, 0.8, 0.3], 240);
+      } else if (kind === 'turn') {
+        fx.hopV -= 3.2; kick(0.5);
+      }
+    }
+    el.addEventListener('pointerdown', e => {
+      // offsetX is in the element's own (unrotated) space, so this works inside turned-around modals too
+      const w = canvas.clientWidth || el.clientWidth;
+      if (!w || e.target !== canvas) return api.poke();
+      tapAt(e.offsetX / w * SIZE, e.offsetY / (canvas.clientHeight || w) * SIZE);
+    });
     let gl, progs, tex = {}, buf, A, raf = 0, destroyed = false;
     let state = 'loading', clock = 0, last = 0, visible = true, goneFor = 0;
     let action = null, nextActionAt = rand(20, 45), lastAction = '', firstTrick = true;
@@ -255,12 +325,29 @@
       }
       if (state === 'idle' && pending.length) play(pending.shift());
       if (state === 'idle' && o.personality && clock >= nextActionAt) play(pickAction());
-      for (const c of A.cards) c.f = (c.f || 0) + ((focusSet.has(c.n) ? 1 : 0) - (c.f || 0)) * Math.min(1, dt * 2.5);
+      for (const c of A.cards) {
+        c.f = (c.f || 0) + ((focusSet.has(c.n) ? 1 : 0) - (c.f || 0)) * Math.min(1, dt * 2.5);
+        c.fl = (c.fl || 0) * Math.exp(-dt * 1.6);
+        if (c.flick >= 0) { c.flick += dt; if (c.flick > 0.9) c.flick = -1; }
+      }
+      // springs: squash (whole rabbit) and hop (cards), lightly damped so they wobble
+      fx.sqV += (-260 * fx.sq - 9 * fx.sqV) * dt; fx.sq += fx.sqV * dt;
+      fx.hopV += (-120 * fx.hop - 7 * fx.hopV) * dt; fx.hop += fx.hopV * dt;
+      fx.sq = Math.max(-0.12, Math.min(0.12, fx.sq));
+      const decay = k => Math.exp(-dt * k);
+      fx.eyeKick *= decay(3); fx.heal *= decay(0.6); fx.hat *= decay(2.5); fx.shake *= decay(2.2); fx.hurt *= decay(0.35);
+      if (clock - fx.lastTap > 2) fx.annoy = Math.max(0, fx.annoy - dt * 1.2);
+      fx.danger += (fx.dangerT - fx.danger) * Math.min(1, dt * 1.5);
+      fx.lean += (fx.leanT - fx.lean) * Math.min(1, dt * 2);
+      // a little green and white shimmer rising while life is being gained
+      if (fx.heal > 0.15 && Math.random() < dt * 30 * fx.heal) {
+        sparks.push({ x: rand(350, 900), y: rand(650, 900), vx: rand(-10, 10), vy: rand(-110, -50), life: 0, max: rand(1, 1.8), size: rand(10, 18), color: Math.random() < 0.5 ? [0.4, 1, 0.45] : [1, 0.92, 0.7] });
+      }
       // blinks every 3-7 s, 180 ms, never during the entrance
       if (blinkT < 0 && clock >= blinkAt && state !== 'entrance') { blinkT = 0; }
       if (blinkT >= 0) { blinkT += dt; if (blinkT > 0.18) { blinkT = -1; blinkAt = clock + rand(3, 7); } }
       // sparks: a few embers rising out of the smoke ring
-      const want = gentle ? 0 : el.clientWidth < 260 ? 8 : 18;
+      const want = gentle ? 0 : (el.clientWidth < 260 ? 8 : 18) + Math.round(14 * fx.danger);
       if (sparks.length < want && Math.random() < dt * 6) {
         const ang = rand(0, TAU), rad = rand(470, 580);
         sparks.push({ x: 627 + Math.cos(ang) * rad, y: 640 + Math.sin(ang) * rad * 0.95, vx: rand(-8, 8), vy: rand(-38, -16),
@@ -355,6 +442,21 @@
         tilt += (c.cx < 627 ? -1 : 1) * 0.03 * env(at, 0, 0.7, 3.1, 4.0);
       }
 
+      // reactive layer on top of everything above
+      const sq = fx.sq;
+      tilt += 0.022 * fx.lean + fx.shake * 0.028 * Math.sin(t * 41);
+      eye += fx.eyeKick + 0.16 * fx.annoy + 0.25 * fx.heal;
+      lid = Math.max(lid, Math.min(0.42, 0.065 * fx.annoy), 0.16 * fx.heal);
+      earAng += 0.09 * Math.min(1, fx.annoy / 4) - 0.05 * fx.heal;          // annoyed: the ear flattens back
+      aura += 0.07 * fx.annoy + 0.6 * fx.hat;
+      ring = Math.max(ring, 0.9 * fx.hat);
+      if (fx.danger > 0.01) {
+        // someone is close to dying: a heartbeat in the smoke and the eyes
+        const hp = t % 1.05;
+        const beat = Math.exp(-(((hp - 0.08) / 0.05) ** 2)) + 0.65 * Math.exp(-(((hp - 0.3) / 0.05) ** 2));
+        aura += fx.danger * (0.25 + 0.55 * beat); eye += fx.danger * (0.3 + 0.3 * beat);
+      }
+
       gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
       // base
       const B = progs.base; gl.useProgram(B.p);
@@ -367,7 +469,7 @@
       const ear = rig.ear || { cx: 990, cy: 360, rx: 200, ry: 175, pivot: [840, 410] };
       gl.uniform4f(B.u.ear, ear.cx / SIZE, ear.cy / SIZE, ear.rx / SIZE, ear.ry / SIZE);
       gl.uniform2f(B.u.earPivot, ear.pivot[0] / SIZE, ear.pivot[1] / SIZE);
-      gl.uniform1f(B.u.earAng, earAng);
+      gl.uniform1f(B.u.earAng, earAng); gl.uniform1f(B.u.squash, sq);
       const holes = new Float32Array(20);
       A.cards.forEach((c, i) => {
         let away = 0;
@@ -389,7 +491,7 @@
 
       // eyes ride the same head motion as the warp (approximately: they sit near the body centre)
       if (reveal > 0.7) {
-        const headDy = -lift * SIZE * 0.92, headRot = tilt;
+        const headDy = -lift * SIZE * 0.92 + 130 * sq, headRot = tilt;
         for (const side of ['l', 'r']) {
           const e = m.eyes[side], box = [e.x, e.y, e.w, e.h], piv = rig.neck;
           sprite(e.glow, box, piv, { dy: headDy, ang: headRot, alpha: clamp01(eye), boost: 1.4, add: true });
@@ -442,6 +544,16 @@
           else { boost = 1 - 0.45 * g; glowMul *= 1 - 0.7 * g; }
         }
         if (is('surge')) glowMul += 0.8 * env(at, 0, 0.6, 1.8, 3.0);
+        // taps and board events: flare, a quick spin when tapped, a hop on a new turn, healing lifts white and green
+        const fl = c.fl || 0;
+        glowMul *= 1 + 2.2 * fl; sc *= 1 + 0.07 * Math.min(1, fl);
+        if (c.flick >= 0) {
+          const p = c.flick / 0.9;
+          ang += c.flickDir * TAU * E.out(p); sc *= 1 + 0.22 * Math.sin(Math.PI * p); dy -= 46 * Math.sin(Math.PI * p);
+        }
+        dy -= 40 * fx.hop * (1 + 0.15 * A.cards.indexOf(c));
+        if (c.n === 'white' || c.n === 'green') { glowMul *= 1 + 1.5 * fx.heal; dy -= 18 * fx.heal; }
+        c.px = c.cx + dx; c.py = c.cy + dy; c.psc = sc;
         // the active player's colors: brighter, a touch bigger; the rest dim a little while any card is focused
         const f = c.f || 0, anyF = A.cards.reduce((mx, k) => Math.max(mx, k.f || 0), 0);
         sc *= 1 + 0.06 * f; glowMul *= 1 + 1.1 * f - 0.4 * anyF * (1 - f); boost *= 1 - 0.2 * anyF * (1 - f);

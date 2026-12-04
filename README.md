@@ -34,7 +34,10 @@ The mascot shows on the home screen, in the middle of the table, on the first-pl
 empty lists. It is a live WebGL rig (`renderer/mascot.js`) built from layers cut out of the approved master
 art: it breathes, blinks, floats its five cards, plays an entrance, and every 20–45 s does a glare, card trick,
 card orbit or hellfire surge. At the table it reacts to the game: the active player's colors glow, a knockout
-makes it reap, a win sets off an orbit and a surge, and tapping it plays a trick. See [docs/mascot.md](docs/mascot.md) for the layers, the art still missing, and how to add moves.
+makes it reap, a win sets off an orbit and a surge. It flinches at damage, shimmers at life gain, leans toward
+whoever's turn it is, and gets a heartbeat when someone is close to dying. Tap a card to spin it, the hat to thump
+it, or the rabbit itself: keep poking and it gets angrier until it erupts. Each player's board has its own animated
+summoning circle, embers and flames, flashes when it changes, and beats red at 10 life or less. See [docs/mascot.md](docs/mascot.md) for the layers, the art still missing, and how to add moves.
 
 - Running from source, **Ctrl+Shift+M** opens a dev panel: play any move, replay the entrance, frame stats,
   and switch motion between auto / full / gentle / still (saved in settings).
