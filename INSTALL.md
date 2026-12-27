@@ -44,6 +44,11 @@ no Node, no npm, no GitHub account. The repo is public.
 5. Start it: `Start-Process $exe`. Windows SmartScreen may warn that the app is unrecognized (it is not code
    signed): choose **More info → Run anyway**. That is the person's click to make, not Claude's.
 
+## Voice commands
+
+They work out of the box if the laptop has a microphone. If the 🎤 button is crossed out, check Windows Settings > Privacy &
+security > Microphone: "Microphone access" and "Let desktop apps access your microphone" both need to be on.
+
 ## Updating
 
 Run steps 2–3 again. The newest release is downloaded by default.

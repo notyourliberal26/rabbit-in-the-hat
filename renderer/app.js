@@ -112,6 +112,7 @@ function saveGame() { clearTimeout(saveGameTimer); saveGameTimer = setTimeout(()
 
 // ---------- screens ----------
 function go(name) {
+  if (name !== 'table') Voice.stop();
   store.awake?.(name === 'table');
   $$('.screen').forEach(s => s.classList.toggle('active', s.id === name));
   if (name === 'home') renderHome();
@@ -389,6 +390,7 @@ function openTable() {
   $('#table').replaceChildren(tbl);
   game.seats.forEach((_, si) => renderPanel(si));
   renderHub();
+  voiceSync();
 }
 
 function buildPanel(si) {
@@ -634,10 +636,11 @@ function buildHub() {
       h('button', { onclick: undo, title: 'Undo' }, '↶'),
       h('button', { class: 'pause-btn', onclick: togglePause }, '⏸')),
     h('div', { class: 'mid' },
-      h('div', { class: 'mid-side' }, h('div', { class: 'who flip' }), h('div', { class: 'clock flip' })),
-      h('div', { class: 'hub-mascot' }, mascotEl()),
-      h('div', { class: 'mid-side' }, h('div', { class: 'who main' }), h('div', { class: 'clock main' }))),
+      h('div', { class: 'mid-side' }, h('div', { class: 'who flip' }), h('div', { class: 'clock flip' }), heardStrip()),
+      hubMascot(),
+      h('div', { class: 'mid-side' }, h('div', { class: 'who main' }), h('div', { class: 'clock main' }), heardStrip())),
     h('div', { class: 'hub-right' },
+      h('button', { class: 'mic-btn', onclick: toggleVoice, title: 'Voice commands' }, '🎤'),
       h('button', { onclick: openLookup, title: 'Card lookup' }, '🔍'),
       h('button', { class: 'pass', onclick: () => passTurn() }, 'Pass turn >')));
 }
@@ -759,6 +762,7 @@ function openMenu() {
     body: h('div', { class: 'pick-grid' },
       h('button', { class: 'pick', onclick: () => { m.close(); openLookup(); } }, '🔍 Card lookup'),
       h('button', { class: 'pick', onclick: () => { m.close(); openDice(); } }, '🎲 Dice & coin'),
+      h('button', { class: 'pick', onclick: () => { m.close(); voiceHelp(); } }, '🎤 Voice commands'),
       h('button', { class: 'pick', onclick: () => { m.close(); togglePause(); } }, game.pausedAt ? '▶ Resume clock' : '⏸ Pause clock'),
       h('button', { class: 'pick', onclick: () => { m.close(); undo(); } }, '↶ Undo last change'),
       game.turn < 0 ? h('button', { class: 'pick', onclick: () => { m.close(); chooseFirst(); } }, '🎩 Pick first player') : null,
@@ -924,16 +928,23 @@ function editPlayer(p, done) {
   const isNew = !p;
   const draft = p ? { ...p } : { id: uid(), name: '', color: COLORS[roster.players.length % COLORS.length], decks: [] };
   const name = h('input', { type: 'text', value: draft.name, placeholder: 'Name', autocomplete: 'off' });
+  const spoken = h('input', { type: 'text', value: draft.say || '', placeholder: 'Same as the name', autocomplete: 'off' });
+  const spokenHint = h('div', { class: 'hint' });
+  const drawSpoken = async () => { spokenHint.textContent = await spokenNote(spoken.value.trim() || name.value.trim()); };
+  let spokenTimer; for (const el of [name, spoken]) el.addEventListener('input', () => { clearTimeout(spokenTimer); spokenTimer = setTimeout(drawSpoken, 300); });
+  drawSpoken();
   const sw = h('div', { class: 'swatches' });
   const drawSw = () => sw.replaceChildren(...COLORS.map(c => h('button', { class: 'swatch' + (c === draft.color ? ' on' : ''), style: { background: c }, onclick: () => { draft.color = c; drawSw(); } })));
   drawSw();
   modal({
     title: isNew ? 'New player' : 'Edit player',
-    body: h('div', null, h('div', { class: 'field' }, h('label', null, 'Name'), name), h('div', { class: 'field' }, h('label', null, 'Color'), sw)),
+    body: h('div', null, h('div', { class: 'field' }, h('label', null, 'Name'), name),
+      h('div', { class: 'field' }, h('label', null, 'Voice name (what you call them out loud)'), spoken, spokenHint),
+      h('div', { class: 'field' }, h('label', null, 'Color'), sw)),
     actions: [
       !isNew ? { label: 'Delete', cls: 'danger', fn: () => { confirmBox(`Delete ${p.name}?`, 'Their decks go too. Past games stay in the stats.', 'Delete', () => { roster.players = roster.players.filter(x => x.id !== p.id); saveRoster(); renderRoster(); }); } } : null,
       { label: 'Save', cls: 'gold', fn: () => {
-        draft.name = name.value.trim();
+        draft.name = name.value.trim(); draft.say = spoken.value.trim();
         if (!draft.name) { toast('Give them a name'); return false; }
         if (isNew) roster.players.push(draft); else Object.assign(p, draft);
         saveRoster(); renderRoster(); done && done(isNew ? draft : p);
@@ -1059,6 +1070,172 @@ function renderStats() {
             h('button', { title: 'Delete game', onclick: () => confirmBox('Delete this game?', 'It comes out of the stats for good.', 'Delete', () => { games = games.filter(x => x.id !== g.id); saveGames(); renderStats(); }) }, '🗑'));
         })))
   );
+}
+
+// ---------- voice commands ----------
+// Say "Rabbit" and a command, or hold a finger on the table rabbit and talk.  Listening: voice/voice.js, meaning: voice/commands.js.
+let vocab = null;
+const loadVocab = () => vocab || (vocab = fetch('../assets/voice/words.txt').then(r => r.text()).then(t => new Set(t.split('\n'))).catch(() => { vocab = null; return new Set(); }));
+const likeCache = new Map();
+// a name as words the engine knows, with sound-alikes for the ones it does not
+function spokenWords(name, known) {
+  return VoiceCommands.words(name).map(w => {
+    if (known.has(w)) return w;
+    if (!likeCache.has(w)) likeCache.set(w, VoiceCommands.soundAlike(w, known));
+    return likeCache.get(w);
+  });
+}
+async function spokenNote(name) {
+  if (!name) return '';
+  const known = await loadVocab();
+  if (!known.size) return '';
+  const w = VoiceCommands.words(name), s = spokenWords(name, known);
+  if (!s.length || s.includes(null)) return 'The rabbit does not know that word. Type something that sounds like it, using ordinary words.';
+  return s.join(' ') === w.join(' ') ? `The rabbit knows "${s.join(' ')}".` : `The rabbit will listen for "${s.join(' ')}". If that sounds wrong, type a closer sound-alike.`;
+}
+async function voiceSync() {
+  if (settings.voice === false || !game) { Voice.stop(); return; }
+  const known = await loadVocab();
+  if (!known.size) { Voice.on.state('error', 'The voice files are missing (run: npm run voice)'); return; }
+  if (!game || !$('#table').classList.contains('active')) return;
+  drawMic();
+  Voice.start(VoiceCommands.aliases(game.seats.map(s => {
+    const w = spokenWords(findPlayer(s.playerId)?.say || s.name, known);
+    return { name: s.name, say: w.includes(null) ? ' ' : w.join(' ') };
+  }), known));
+}
+function drawMic() {
+  const b = $('#table .mic-btn');
+  if (!b) return;
+  b.className = 'mic-btn ' + Voice.state + (Voice.listening ? ' live' : '');
+}
+function toggleVoice() {
+  settings.voice = Voice.state === 'off' || Voice.state === 'error';
+  saveSettings(); voiceSync();
+  toast(settings.voice ? 'Voice on: say "Rabbit, ..." or hold the rabbit' : 'Voice off: the microphone is closed');
+}
+Voice.on.state = (s, why) => { drawMic(); if (s === 'error') toast(why); };
+
+// The strip over the names in the hub, one copy facing each side of the table: what is being heard, then what was done.
+const heardStrip = () => h('button', { class: 'heard', hidden: true, onclick: undoHeard });
+let heardTimer, heardSnap = null;
+function showHeard(text, { undoable = false, ms = 5000, cls = '' } = {}) {
+  clearTimeout(heardTimer);
+  heardSnap = undoable ? undoStack[undoStack.length - 1] : null;
+  $$('#table .heard').forEach(el => {
+    el.hidden = false; el.className = 'heard ' + cls;
+    el.replaceChildren(h('b', null, text), undoable ? h('small', null, 'tap here to undo') : '');
+  });
+  if (ms) heardTimer = setTimeout(hideHeard, ms);
+}
+function hideHeard() { clearTimeout(heardTimer); heardSnap = null; $$('#table .heard').forEach(el => { el.hidden = true; }); }
+function undoHeard() {
+  if (!heardSnap) return;
+  const ours = heardSnap === undoStack[undoStack.length - 1];
+  hideHeard();
+  if (ours) undo(); else toast('Something else changed since. Use ↶ to step back');
+}
+Voice.on.listen = on => {
+  hubRig()?.listen(on); drawMic();
+  $('#table .hub')?.classList.toggle('listening', on);
+  if (on) showHeard('Listening…', { ms: 0, cls: 'live' }); else if ($('#table .heard.live')) hideHeard();
+};
+Voice.on.partial = text => { if (Voice.listening) showHeard(text || 'Listening…', { ms: 0, cls: 'live' }); };
+Voice.on.miss = text => { hubRig()?.feel('huh'); showHeard(text === 'undo' ? 'Say "undo that"' : text ? `Didn't get that: "${text}"` : 'Didn\'t catch that', { ms: 3000, cls: 'miss' }); };
+Voice.on.command = cmd => {
+  if (!game || !$('#table').classList.contains('active')) return;
+  const r = runVoice(cmd);
+  hubRig()?.feel(r.no ? 'huh' : 'heard');
+  showHeard(r.no || r.did, { undoable: !!r.undoable, cls: r.no ? 'miss' : 'done' });
+};
+
+// Does one command.  -> { did, undoable } or { no: why not }
+function runVoice(c) {
+  const seats = game.seats, name = i => seats[i].name;
+  const oneStep = () => { lastUndoKey = ''; pushUndo('voice' + Date.now()); };
+  if (typeof c.who === 'number' && seats[c.who].out) return { no: name(c.who) + ' is already out' };
+  const list = c.who === 'all' || c.who === 'others' ? seats.map((_, i) => i).filter(i => !seats[i].out && !(c.who === 'others' && i === game.turn)) : [c.who];
+  if (c.who === 'others' && game.turn < 0) return { no: 'Nobody has a turn yet' };
+  const label = c.who === 'all' ? 'Everyone' : c.who === 'others' ? `Everyone but ${seats[game.turn]?.name}` : seats[c.who]?.name;
+  const signed = n => (n < 0 ? '−' : '+') + Math.abs(n);
+  switch (c.type) {
+    case 'pass': {
+      if (game.turn < 0) return { no: 'Pick who goes first' };
+      passTurn(); return { did: `${name(game.turn)}'s turn`, undoable: true };
+    }
+    case 'undo': if (!undoStack.length) return { no: 'Nothing to undo' }; undo(); return { did: 'Undone' };
+    case 'pause': case 'resume':
+      if (game.turn < 0) return { no: 'The clock has not started' };
+      if (!!game.pausedAt === (c.type === 'pause')) return { no: c.type === 'pause' ? 'Already paused' : 'Already running' };
+      togglePause(); return { did: c.type === 'pause' ? 'Paused' : 'Clock running' };
+    case 'coin': return { did: 'Coin: ' + (Math.random() < .5 ? 'heads' : 'tails') };
+    case 'dice': return { did: `d${c.sides}: ${1 + Math.floor(Math.random() * c.sides)}` };
+    case 'life': case 'set': {
+      const by = i => (c.type === 'set' ? c.n - seats[i].life : c.n);
+      if (c.type === 'set' && !by(c.who)) return { did: `${label} is at ${c.n}` };
+      oneStep();
+      for (const i of list) { const d = by(i); seats[i].life += d; showDelta(i, d); afterChange(i); boardEvent(i, d < 0 ? 'damage' : 'heal', d); }
+      return { did: c.type === 'set' ? `${label} is at ${c.n}` : `${label} ${signed(c.n)}`, undoable: true };
+    }
+    case 'poison':
+      oneStep();
+      for (const i of list) { seats[i].poison += c.n; afterChange(i); boardEvent(i, 'poison', c.n); }
+      return { did: `${label}: ${c.n} poison`, undoable: true };
+    case 'cmd': {
+      if (c.from === null) return { no: 'Commander damage from who?' };
+      oneStep();
+      const s = seats[c.who];
+      s.cmd[c.from] += c.n; s.life -= c.n; showDelta(c.who, -c.n); afterChange(c.who); boardEvent(c.who, 'cmd', c.n);
+      return { did: `${label}: ${c.n} from ${name(c.from)}'s commander`, undoable: true };
+    }
+    case 'monarch':
+      if (game.monarch === c.who) return { did: `${label} is already the monarch` };
+      oneStep(); game.monarch = c.who; seats.forEach((_, i) => renderPanel(i)); saveGame(); boardEvent(c.who, 'monarch');
+      return { did: `👑 ${label}`, undoable: true };
+    case 'out':   // never by voice alone: this only opens the question
+      if (anyModal()) return { no: 'Close the open window first' };
+      askKnockout(c.who); return { did: `${label} out? Tap to confirm` };
+  }
+  return { no: 'Didn\'t catch that' };
+}
+
+// the table medallion; holding a finger on it is hold-to-talk (a quick tap still pokes the rabbit)
+function hubMascot() {
+  const el = h('div', { class: 'hub-mascot' }, mascotEl());
+  let timer = 0, held = false;
+  const up = () => {
+    clearTimeout(timer);
+    ['pointerup', 'pointercancel', 'blur'].forEach(ev => window.removeEventListener(ev, up, true));
+    if (held) { held = false; Voice.hold(false); }
+  };
+  el.addEventListener('pointerdown', () => {
+    up();
+    ['pointerup', 'pointercancel', 'blur'].forEach(ev => window.addEventListener(ev, up, true));
+    timer = setTimeout(() => {
+      held = Voice.hold(true);
+      if (!held) toast(Voice.state === 'loading' ? 'The rabbit is still waking up' : 'Voice is off. Tap 🎤 to turn it on');
+    }, 350);
+  });
+  return el;
+}
+
+function voiceHelp() {
+  const who = game.seats.find(s => !s.guest)?.name || game.seats[0].name, other = game.seats.find(s => s.name !== who)?.name || 'Ash';
+  const row = (what, ...say) => h('div', { class: 'say' }, h('b', null, what), ...say.map(s => h('span', null, `"${s}"`)));
+  modal({
+    title: 'Voice commands', wide: true, rot: 0,
+    body: h('div', null,
+      h('p', { class: 'hint', style: { fontSize: '16px', marginTop: 0 } }, 'Say "Rabbit" and then the command. When it is loud, hold a finger on the rabbit and just say the command. The sound stays on this laptop: nothing is recorded or sent anywhere.'),
+      h('div', { class: 'say-grid' },
+        row('Turns', 'Rabbit, pass turn', 'undo that', 'pause the game', 'resume the game'),
+        row('Life', `${who} loses five`, `${who} gains three`, `${who} is at twenty`, `${other} hits ${who} for six`),
+        row('Everyone', 'everyone loses two', 'each opponent loses one'),
+        row('Commander damage', `${who} takes seven commander damage from ${other}`),
+        row('Counters', `${who} gets two poison`, `${who} is the monarch`),
+        row('Other', 'roll a d twenty', 'flip a coin', `${who} is out`, 'never mind')),
+      h('p', { class: 'hint' }, 'If a name is not recognized, set a voice name in Roster, or use "seat one", "seat two" (seats count clockwise from the far left).')),
+    actions: [{ label: settings.voice === false ? 'Turn voice on' : 'Turn voice off', fn: toggleVoice }, { label: 'Got it', cls: 'gold' }]
+  });
 }
 
 // ---------- keyboard ----------

@@ -155,11 +155,13 @@
       feel,
       // lean: -1 (left) .. 1 (right), toward the active player.  danger: 0..1, how close someone is to dying
       lean(v) { fx.leanT = Math.max(-1, Math.min(1, v || 0)); },
-      danger(v) { fx.dangerT = clamp01(v || 0); } };
+      danger(v) { fx.dangerT = clamp01(v || 0); },
+      // listen: ear up, eyes bright, circle lit while a voice command is being heard
+      listen(v) { fx.listenT = v ? 1 : 0; } };
     let pending = [], focusSet = new Set();
     // the reactive layer: short impulses that ride on top of whatever move is playing (taps and board events)
     const fx = { sq: 0, sqV: 0, hop: 0, hopV: 0, eyeKick: 0, heal: 0, hat: 0, shake: 0, annoy: 0, lastTap: -9,
-      danger: 0, dangerT: 0, lean: 0, leanT: 0, hurt: 0, bigAt: -99 };
+      danger: 0, dangerT: 0, lean: 0, leanT: 0, hurt: 0, bigAt: -99, listen: 0, listenT: 0 };
     const kick = v => { fx.sqV += v; };
     const burst = (x, y, n, color, speed = 160) => {
       for (let i = 0; i < n; i++) {
@@ -209,6 +211,10 @@
       } else if (kind === 'monarch') {
         const c = flare('white', 1.2); kick(0.6);
         if (c) burst(c.px ?? c.cx, c.py ?? c.cy, 18, [1, 0.8, 0.3], 240);
+      } else if (kind === 'heard') {
+        kick(0.9); fx.eyeKick += 0.5; fx.hopV -= 2; ['white', 'blue', 'skull', 'green', 'red'].forEach(c => flare(c, 0.5));
+      } else if (kind === 'huh') {
+        fx.shake = Math.max(fx.shake, 0.7); blinkT = 0;
       } else if (kind === 'turn') {
         fx.hopV -= 3.2; kick(0.5);
       }
@@ -339,6 +345,7 @@
       if (clock - fx.lastTap > 2) fx.annoy = Math.max(0, fx.annoy - dt * 1.2);
       fx.danger += (fx.dangerT - fx.danger) * Math.min(1, dt * 1.5);
       fx.lean += (fx.leanT - fx.lean) * Math.min(1, dt * 2);
+      fx.listen += (fx.listenT - fx.listen) * Math.min(1, dt * 9);
       // a little green and white shimmer rising while life is being gained
       if (fx.heal > 0.15 && Math.random() < dt * 30 * fx.heal) {
         sparks.push({ x: rand(350, 900), y: rand(650, 900), vx: rand(-10, 10), vy: rand(-110, -50), life: 0, max: rand(1, 1.8), size: rand(10, 18), color: Math.random() < 0.5 ? [0.4, 1, 0.45] : [1, 0.92, 0.7] });
@@ -449,7 +456,8 @@
       lid = Math.max(lid, Math.min(0.42, 0.065 * fx.annoy), 0.16 * fx.heal);
       earAng += 0.09 * Math.min(1, fx.annoy / 4) - 0.05 * fx.heal;          // annoyed: the ear flattens back
       aura += 0.07 * fx.annoy + 0.6 * fx.hat;
-      ring = Math.max(ring, 0.9 * fx.hat);
+      ring = Math.max(ring, 0.9 * fx.hat, 0.8 * fx.listen);
+      earAng -= fx.listen * (0.15 + 0.02 * Math.sin(t * 9)); lift += 0.012 * fx.listen; tilt += 0.02 * fx.listen; eye += 0.7 * fx.listen;
       if (fx.danger > 0.01) {
         // someone is close to dying: a heartbeat in the smoke and the eyes
         const hp = t % 1.05;

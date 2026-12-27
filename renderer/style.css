@@ -457,6 +457,30 @@ input { font: inherit; }
   75% { transform: rotate(-4deg); }
 }
 
+/* voice: the mic button and the strip that shows what was heard */
+.hub .mic-btn { position: relative; opacity: .45; }
+.hub .mic-btn.off::after, .hub .mic-btn.error::after { content: ''; position: absolute; left: 24%; right: 24%; top: 50%; height: 3px; border-radius: 2px; background: var(--red); transform: rotate(-45deg); }
+.hub .mic-btn.loading { animation: micWait 1s ease-in-out infinite alternate; }
+@keyframes micWait { to { opacity: .9; } }
+.hub .mic-btn.ready { opacity: 1; border-color: rgba(78, 227, 107, .55); }
+.hub .mic-btn.live { border-color: var(--gold); box-shadow: 0 0 20px -2px var(--gold); }
+.hub.listening { border-color: var(--gold); box-shadow: 0 0 40px -10px var(--gold); }
+.hub.listening .hub-mascot::before { background: conic-gradient(from 0deg, #ffcf4a, #ff6a2b, #fff0c0, #ffcf4a, #ff2340, #ffcf4a); opacity: 1; animation-duration: 1.6s; }
+.hub .mid-side { position: relative; align-self: stretch; }
+.hub .heard {
+  position: absolute; inset: 6px 0; z-index: 2; min-height: 0; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 2px;
+  padding: 0 14px; text-align: left; text-transform: none; letter-spacing: .02em; line-height: 1.15; overflow: hidden;
+  background: #1a090d; border-color: var(--line2);
+}
+.hub .heard b { font-size: clamp(16px, 2.9vh, 26px); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.hub .heard small { font-size: 13px; color: var(--muted); font-weight: 400; }
+.hub .heard.live { border-color: var(--gold); color: var(--gold); }
+.hub .heard.done { border-color: rgba(78, 227, 107, .7); }
+.hub .heard.miss { border-color: rgba(255, 35, 64, .6); color: #ffb3bd; }
+.say-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.say { display: flex; flex-direction: column; gap: 5px; padding: 12px 14px; border-radius: var(--r); border: 1px solid var(--line); background: var(--panel2); font-size: 17px; }
+.say b { font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--red); }
+
 /* ---------- modals ---------- */
 #modal-root { position: fixed; inset: 0; pointer-events: none; z-index: 50; }
 .modal-back {

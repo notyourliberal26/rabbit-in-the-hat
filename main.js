@@ -1,5 +1,5 @@
 // Rabbit in the Hat: Commander Night table app (Electron main process).
-const { app, BrowserWindow, ipcMain, net, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, net, powerSaveBlocker, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -107,5 +107,11 @@ ipcMain.handle('app:fullscreen', e => {
   return win.isFullScreen();
 });
 
-app.whenReady().then(createWindow);
+// The only thing the page may ask for is the microphone (voice commands). Nothing is recorded or sent.
+app.whenReady().then(() => {
+  const micOnly = (permission, details) => permission === 'media' && !(details?.mediaTypes || []).includes('video') && details?.mediaType !== 'video';
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, done, details) => done(micOnly(permission, details)));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, _origin, details) => micOnly(permission, details));
+  createWindow();
+});
 app.on('window-all-closed', () => app.quit());

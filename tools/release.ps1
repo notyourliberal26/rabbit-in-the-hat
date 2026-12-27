@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
 New-Item -ItemType Directory -Force release | Out-Null
+npm run voice; if ($LASTEXITCODE) { throw 'voice engine setup failed' }
 npm run pack; if ($LASTEXITCODE) { throw 'x64 pack failed' }
 npm run pack:arm64; if ($LASTEXITCODE) { throw 'arm64 pack failed' }
 foreach ($arch in 'x64', 'arm64') {

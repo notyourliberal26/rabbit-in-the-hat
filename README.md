@@ -28,6 +28,12 @@ npm run pack
 
 Makes `dist\Rabbit in the Hat-win32-x64\Rabbit in the Hat.exe`; copy that folder to the laptop.
 
+## Voice commands
+
+At the table, say "Rabbit, Logan loses five" or "Rabbit, pass turn", or hold a finger on the rabbit and just say it. The
+full list is under Menu > Voice commands; 🎤 turns the microphone on and off. It works offline and nothing is recorded.
+Running from source needs `npm run voice` once to fetch the speech engine. Details: [docs/voice.md](docs/voice.md).
+
 ## Mascot
 
 The mascot shows on the home screen, in the middle of the table, on the first-player / winner screens and on
