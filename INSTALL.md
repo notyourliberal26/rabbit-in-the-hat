@@ -49,6 +49,9 @@ no Node, no npm, no GitHub account. The repo is public.
 They work out of the box if the laptop has a microphone. If the 🎤 button is crossed out, check Windows Settings > Privacy &
 security > Microphone: "Microphone access" and "Let desktop apps access your microphone" both need to be on.
 
+Using the wrong microphone? Tap 🎤 Microphone on the home screen (or Menu > Microphone), pick one and talk: the bar jumps
+for the one that hears you. The choice is remembered.
+
 ## Updating
 
 Run steps 2–3 again. The newest release is downloaded by default.

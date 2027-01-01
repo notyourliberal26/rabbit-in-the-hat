@@ -35,6 +35,11 @@ The full one knows every phrasing but gets lost sooner in a noisy room. The core
 - A command is taken once it has not changed for 0.65 s, so a room that never goes quiet does not hold it up.
 - Each voice command is one undo step, and the strip that reports it undoes it with a tap.
 
+## Microphone
+
+`settings.mic` holds the chosen one as `{ id, label }`, or null for the Windows default. It is found by id, then by name. If
+it is not connected the default is used, and the chosen one is picked up again when it comes back.
+
 ## Names
 
 A player is called by their voice name if set (Roster > Edit), else their name. Words the engine does not know are swapped

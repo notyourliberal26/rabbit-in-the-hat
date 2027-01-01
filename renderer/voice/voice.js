@@ -12,14 +12,16 @@
   whole command and have not changed for SETTLE ms, it is taken.
 
   Voice.start(aliases) / Voice.stop()      Voice.hold(true|false)
-  Voice.on = { state(s, detail), listen(on), partial(text), command(cmd, text), miss(text) }
+  Voice.mics() -> [{ id, label }]          Voice.useMic({ id, label } | null)   null = the Windows default
+  Voice.openMic(mic) -> { stream, used, missing }   also used by the level bar on the microphone screen
+  Voice.on = { note(text), state(s, detail), listen(on), partial(text), command(cmd, text), miss(text) }
   states: off, loading, ready, error
 */
 (() => {
   const V = window.VoiceCommands;
   const RATE = 16000;
   const SETTLE = 650, SETTLE_OPEN = 1300, SETTLE_CORE = 400, WAKE_WINDOW = 6000, HOLD_TAIL = 350;
-  const on = { state() {}, listen() {}, partial() {}, command() {}, miss() {} };
+  const on = { note() {}, state() {}, listen() {}, partial() {}, command() {}, miss() {} };
   let worker = null, ready = null, wanted = false, state = 'off', starting = null;
   let stream = null, audio = null, node = null;
   let aliases = [], wakeIds = [], holdIds = [], serial = 0;
@@ -78,19 +80,60 @@
   }
   const finish = ids => ids.forEach(recognizerId => send({ action: 'retrieveFinalResult', recognizerId }));
 
-  async function openMic() {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    if (!wanted) return closeMic();
-    audio = new AudioContext({ sampleRate: RATE });
-    await audio.audioWorklet.addModule('voice/mic-worklet.js');
-    if (!wanted) return closeMic();
-    node = new AudioWorkletNode(audio, 'mic-tap', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
-    node.port.onmessage = e => onAudio(e.data);
-    audio.createMediaStreamSource(stream).connect(node);
-    await audio.resume();
-    stream.getAudioTracks()[0].onended = () => { if (wanted) { closeMic(); setState('error', 'The microphone was unplugged'); } };
+  // ---------- which microphone ----------
+  let chosen = null, usedId = '', turn = 0;
+  const bare = s => s.replace(/^(Default|Communications) - /, '');
+  async function inputs() {
+    return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId !== 'communications').map(d => ({ id: d.deviceId, label: bare(d.label) }));
   }
+  const mics = async () => (await inputs()).filter(d => d.id !== 'default');
+  // the id can change when a mic moves to another USB port, the name does not
+  const find = (list, mic) => mic && (list.find(d => d.id === mic.id) || list.find(d => d.label && d.label === mic.label));
+  async function openStream(mic) {
+    const found = find(await mics(), mic);
+    const audio = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (found) audio.deviceId = { exact: found.id };
+    const s = await navigator.mediaDevices.getUserMedia({ audio });
+    return { stream: s, used: bare(s.getAudioTracks()[0].label), missing: !!mic && !found, id: found?.id || '' };
+  }
+  async function openMic() {
+    const mine = ++turn, stale = () => !wanted || mine !== turn;
+    const got = await openStream(chosen);
+    if (stale()) return got.stream.getTracks().forEach(t => t.stop());
+    stream = got.stream; usedId = got.id;
+    if (got.missing) on.note(`${chosen.label} is not connected. Using ${got.used || 'the Windows default'}`);
+    const ctx = audio = new AudioContext({ sampleRate: RATE });
+    await ctx.audioWorklet.addModule('voice/mic-worklet.js');
+    if (stale()) return;
+    node = new AudioWorkletNode(ctx, 'mic-tap', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+    node.port.onmessage = e => onAudio(e.data);
+    ctx.createMediaStreamSource(stream).connect(node);
+    await ctx.resume();
+    if (stale()) return;
+    stream.getAudioTracks()[0].onended = () => { if (wanted) reopen('The microphone was unplugged'); };      // carry on with the default one
+  }
+  async function reopen(problem) {
+    reset(); closeMic();
+    const mine = turn;
+    try { await openMic(); if (wanted && mine + 1 === turn && state !== 'ready') setState('ready'); } catch (e) {
+      if (mine + 1 !== turn) return;
+      closeMic(); wanted = false; setState('error', problem || whyNot(e));
+    }
+  }
+  async function useMic(mic) {
+    chosen = mic;
+    if (state === 'ready') await reopen();
+    else if (starting) { await starting; if (state === 'ready') await reopen(); }
+  }
+  // the chosen mic was plugged back in
+  navigator.mediaDevices.addEventListener('devicechange', async () => {
+    if (state !== 'ready' || !chosen || usedId) return;
+    if (find(await mics(), chosen) && state === 'ready' && !usedId) { await reopen(); if (usedId) on.note(`Using ${chosen.label} again`); }
+  });
+  const whyNot = e => e.name === 'NotFoundError' ? 'No microphone found' : e.name === 'NotAllowedError' ? 'Windows is blocking the microphone (Settings > Privacy > Microphone)'
+    : e.name === 'NotReadableError' ? 'Another app is using the microphone' : 'Voice could not start: ' + e.message;
   function closeMic() {
+    turn++;
     if (node) node.port.onmessage = null;
     stream?.getTracks().forEach(t => { t.onended = null; t.stop(); });
     audio?.close().catch(() => {});
@@ -218,9 +261,7 @@
         if (wanted) setState('ready');
       } catch (e) {
         closeMic();
-        const why = e.name === 'NotFoundError' ? 'No microphone found' : e.name === 'NotAllowedError' ? 'Windows is blocking the microphone (Settings > Privacy > Microphone)'
-          : e.name === 'NotReadableError' ? 'Another app is using the microphone' : 'Voice could not start: ' + e.message;
-        wanted = false; setState('error', why);
+        wanted = false; setState('error', whyNot(e));
       } finally { starting = null; if (!wanted && state === 'loading') setState('off'); }
     })();
     return starting;
@@ -230,5 +271,5 @@
     if (state !== 'error') setState('off');
   }
 
-  window.Voice = { start, stop, hold, on, get state() { return state; }, get listening() { return listening; } };
+  window.Voice = { start, stop, hold, on, mics, useMic, openMic: openStream, whyNot, get state() { return state; }, get listening() { return listening; } };
 })();

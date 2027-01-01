@@ -126,6 +126,7 @@ document.addEventListener('click', e => {
   const a = e.target.closest('[data-action]');
   if (a && a.dataset.action === 'lookup') openLookup();
   if (a && a.dataset.action === 'fullscreen') store.fullscreen();
+  if (a && a.dataset.action === 'mic') micPicker();
   if (a && a.dataset.action === 'replay-intro') $('#home-mascot .rig')?._rig?.entrance();
 });
 document.addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.preventDefault(); });
@@ -763,6 +764,7 @@ function openMenu() {
       h('button', { class: 'pick', onclick: () => { m.close(); openLookup(); } }, '🔍 Card lookup'),
       h('button', { class: 'pick', onclick: () => { m.close(); openDice(); } }, '🎲 Dice & coin'),
       h('button', { class: 'pick', onclick: () => { m.close(); voiceHelp(); } }, '🎤 Voice commands'),
+      h('button', { class: 'pick', onclick: () => { m.close(); micPicker(); } }, '🎚 Microphone'),
       h('button', { class: 'pick', onclick: () => { m.close(); togglePause(); } }, game.pausedAt ? '▶ Resume clock' : '⏸ Pause clock'),
       h('button', { class: 'pick', onclick: () => { m.close(); undo(); } }, '↶ Undo last change'),
       game.turn < 0 ? h('button', { class: 'pick', onclick: () => { m.close(); chooseFirst(); } }, '🎩 Pick first player') : null,
@@ -1114,6 +1116,7 @@ function toggleVoice() {
   saveSettings(); voiceSync();
   toast(settings.voice ? 'Voice on: say "Rabbit" or "Robot" and a command, or hold the rabbit' : 'Voice off: the microphone is closed');
 }
+Voice.on.note = text => toast(text);
 Voice.on.state = (s, why) => { drawMic(); if (s === 'error') toast(why); };
 
 // The strip over the names in the hub, one copy facing each side of the table: what is being heard, then what was done.
@@ -1264,6 +1267,60 @@ function hubMascot() {
   return el;
 }
 
+// Pick the microphone.  The bar shows what the picked one hears, so it is easy to tell which is which.
+function micPicker() {
+  const list = h('div', { class: 'mic-list' }), bar = h('i'), note = h('p', { class: 'hint' }, '');
+  let stream = null, audio = null, frame = 0, serial = 0, heard = false;
+  const close = () => { cancelAnimationFrame(frame); stream?.getTracks().forEach(t => t.stop()); audio?.close(); stream = audio = null; bar.style.width = '0'; };
+  async function listen() {
+    const mine = ++serial; close(); heard = false;
+    note.textContent = 'Opening the microphone…';
+    try {
+      const got = await Voice.openMic(settings.mic);
+      if (mine !== serial) return got.stream.getTracks().forEach(t => t.stop());
+      stream = got.stream; audio = new AudioContext();
+      const tap = audio.createAnalyser(), data = new Float32Array(1024); tap.fftSize = 1024;
+      audio.createMediaStreamSource(stream).connect(tap);
+      note.textContent = (got.missing ? `${settings.mic.label} is not connected. Using ${got.used}. ` : '') + 'Say something: the bar should jump.';
+      let level = 0;
+      const draw = () => {
+        if (mine !== serial) return;
+        frame = requestAnimationFrame(draw);
+        tap.getFloatTimeDomainData(data);
+        const db = 20 * Math.log10(Math.sqrt(data.reduce((s, x) => s + x * x, 0) / data.length) + 1e-6);
+        level = Math.max(Math.min(1, Math.max(0, (db + 60) / 50)), level * .92);
+        bar.style.width = (level * 100).toFixed(1) + '%';
+        if (!heard && level > .5) { heard = true; note.textContent = (got.missing ? `${settings.mic.label} is not connected. ` : '') + `${got.used || 'The microphone'} hears you.`; }
+      };
+      draw();
+    } catch (e) { if (mine === serial) note.textContent = Voice.whyNot(e); }
+  }
+  async function draw() {
+    const mics = await Voice.mics(), cur = settings.mic;
+    const on = cur && (mics.find(d => d.id === cur.id) || mics.find(d => d.label === cur.label));
+    const row = (mic, label, picked, off) => h('button', { class: 'pick' + (picked ? ' on' : ''), disabled: !!off, onclick: () => choose(mic) }, label);
+    list.replaceChildren(row(null, 'Windows default', !cur), ...mics.map((d, i) => row(d, d.label || `Microphone ${i + 1}`, d === on)),
+      cur && !on ? row(cur, `${cur.label} (not connected)`, true, true) : '');
+  }
+  async function choose(mic) {
+    settings.mic = mic; saveSettings(); draw(); listen();
+    await Voice.useMic(mic);
+    if (Voice.state === 'error' && settings.voice !== false) voiceSync();      // it may work now
+  }
+  const changed = () => { draw(); if (!stream?.active) listen(); };
+  navigator.mediaDevices.addEventListener('devicechange', changed);
+  // the window can also go away with Escape, which skips onClose
+  const m = modal({
+    title: 'Microphone', body: h('div', null, list, h('div', { class: 'mic-level' }, bar), note), actions: [{ label: 'Done', cls: 'gold' }]
+  });
+  const gone = new MutationObserver(() => {
+    if (m.box.isConnected) return;
+    gone.disconnect(); serial++; close(); navigator.mediaDevices.removeEventListener('devicechange', changed);
+  });
+  gone.observe($('#modal-root'), { childList: true });
+  draw(); listen().then(draw);
+}
+
 function voiceHelp() {
   const who = game.seats.find(s => !s.guest)?.name || game.seats[0].name, other = game.seats.find(s => s.name !== who)?.name || 'Ash';
   const row = (what, ...say) => h('div', { class: 'say' }, h('b', null, what), ...say.map(s => h('span', null, s[0] === '…' ? s : `"${s}"`)));
@@ -1282,7 +1339,7 @@ function voiceHelp() {
         row('Counters', `${who} gets two poison`, `${who} gets three energy`, `${who} is the monarch`),
         row('Other', `${other} drains ${who} for two`, 'roll a d twenty', 'flip a coin', `${who} is dead`, 'never mind')),
       h('p', { class: 'hint' }, 'If a name is not recognized, set a voice name in Roster, or use "seat one", "seat two" (seats count clockwise from the far left).')),
-    actions: [{ label: settings.voice === false ? 'Turn voice on' : 'Turn voice off', fn: toggleVoice }, { label: 'Got it', cls: 'gold' }]
+    actions: [{ label: 'Microphone', fn: () => { micPicker(); } }, { label: settings.voice === false ? 'Turn voice on' : 'Turn voice off', fn: toggleVoice }, { label: 'Got it', cls: 'gold' }]
   });
 }
 
@@ -1325,6 +1382,7 @@ function mascotDevPanel() {
   roster = (await store.get('roster')) || { players: [] };
   games = (await store.get('games')) || [];
   settings = Object.assign(settings, (await store.get('settings')) || {});
+  Voice.useMic(settings.mic || null);
   game = await store.get('current');
   setupSeats = (settings.seats || []).map(s => (s && findPlayer(s.playerId) ? s : null));
   try { MASCOT = (await store.mascot?.()) || MASCOT; } catch {}
