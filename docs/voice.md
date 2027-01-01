@@ -1,6 +1,6 @@
 # Voice commands
 
-Say "Rabbit" and a command, or hold a finger on the table rabbit and just say the command. Everything runs on the
+Say "Rabbit" or "Robot" and a command, or hold a finger on the table rabbit and just say the command. Everything runs on the
 laptop: no internet, no account. Audio is never saved or sent; only the last second is kept in memory.
 
 ## Files
@@ -13,13 +13,24 @@ laptop: no internet, no account. Audio is never saved or sent; only the last sec
 | `renderer/app.js`, "voice commands" | Carries out a command, the heard strip, mic button, help. |
 | `renderer/voice/engine.js`, `assets/voice/*` | Not in git. `npm run voice` downloads them: the vosk-browser 0.0.8 worker and the vosk small US English 0.15 model, both Apache 2.0. `npm run release` runs it too. |
 
+## Adding a way to say something
+
+Add a line to `PATTERNS` in `commands.js`. Both the list of words to listen for and the parser are made from it. `npm test`
+checks that the engine knows every word. Each new word is one more thing chatter can be mistaken for, so rerun a noise test.
+
+## Two recognizers
+
+The full one knows every phrasing but gets lost sooner in a noisy room. The core one knows only the plainest sentences
+(`CORE`) and holds up better. Both hear the same audio; a complete command from the full one wins, else the core one's is used.
+
 ## Rules that keep it from doing the wrong thing
 
 - The engine only listens for our phrases (`grammar()`), so chatter gets squeezed into the nearest known words. The parser
   expects that: it takes the longest command right after "rabbit" and ignores what follows, unless the next word would
   change its meaning ("takes seven... commander").
-- A word heard with under 0.7 confidence counts as unknown and blocks the command.
-- "Undo" right after the wake word has to be "undo that", because "the rabbit on the..." sounds the same. Pause and resume need "the game".
+- A name or number heard with under 0.6 confidence counts as unknown. Other words need 0.35, because near-twins ("loses",
+  "lost") share the engine's confidence between them.
+- "Undo" with anything after it has to be "undo that", because "the rabbit on the..." sounds the same. Pause and resume need "the game".
 - A knockout only opens the question; someone has to tap. Ending a game is not a voice command.
 - A command is taken once it has not changed for 0.65 s, so a room that never goes quiet does not hold it up.
 - Each voice command is one undo step, and the strip that reports it undoes it with a tap.
@@ -30,13 +41,17 @@ A player is called by their voice name if set (Roster > Edit), else their name. 
 for the closest-sounding one it does. "Seat one", "seat two"... always work, clockwise from the far left. Two players with
 the same name can only be called by seat.
 
-## Measured (2026-12-27, synthetic voices with a simulated echoey room)
+- "Logan gets five" does nothing: it could mean life or damage. "Gets five life" and "gets five damage" both work.
+- When the amount is clear but not the player ("minus five", "I take three", an unclear name) the table asks, and a tap on a
+  player's panel answers.
 
-Correct commands out of 16, with people talking in the background: quiet 16, 15 dB below the speaker 15, 10 dB 12, 5 dB 7,
-equally loud 0. No wrong action in any of them; what it misses it ignores. About 6 minutes of table talk, several lines of
-it about rabbits, triggered nothing. The engine uses roughly a tenth of one core on the dev PC.
+## Measured (2027-01-01, synthetic voices with a simulated echoey room)
 
-Not tested yet: real people, the laptop's own microphone, a real table.
+32 commands, half of them in newer phrasings, with people talking in the background. Correct: quiet 32, 15 dB below
+the speaker 27, 10 dB 21, 5 dB 11. No wrong action in any of them. About 5 minutes of table talk, much of it about rabbits
+and damage, changed nothing by itself; once it brought up the "who?" question.
+
+Listening uses about 0.3 of one core on the dev PC. Not tested: real people, the laptop's own microphone, a real table.
 
 ## Testing without a microphone
 

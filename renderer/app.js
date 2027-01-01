@@ -1112,24 +1112,25 @@ function drawMic() {
 function toggleVoice() {
   settings.voice = Voice.state === 'off' || Voice.state === 'error';
   saveSettings(); voiceSync();
-  toast(settings.voice ? 'Voice on: say "Rabbit, ..." or hold the rabbit' : 'Voice off: the microphone is closed');
+  toast(settings.voice ? 'Voice on: say "Rabbit" or "Robot" and a command, or hold the rabbit' : 'Voice off: the microphone is closed');
 }
 Voice.on.state = (s, why) => { drawMic(); if (s === 'error') toast(why); };
 
 // The strip over the names in the hub, one copy facing each side of the table: what is being heard, then what was done.
 const heardStrip = () => h('button', { class: 'heard', hidden: true, onclick: undoHeard });
 let heardTimer, heardSnap = null;
-function showHeard(text, { undoable = false, ms = 5000, cls = '' } = {}) {
-  clearTimeout(heardTimer);
+function showHeard(text, { undoable = false, ms = 5000, cls = '', small = '' } = {}) {
+  clearTimeout(heardTimer); stopAsking();
   heardSnap = undoable ? undoStack[undoStack.length - 1] : null;
   $$('#table .heard').forEach(el => {
     el.hidden = false; el.className = 'heard ' + cls;
-    el.replaceChildren(h('b', null, text), undoable ? h('small', null, 'tap here to undo') : '');
+    el.replaceChildren(h('b', null, text), undoable || small ? h('small', null, small || 'tap here to undo') : '');
   });
   if (ms) heardTimer = setTimeout(hideHeard, ms);
 }
-function hideHeard() { clearTimeout(heardTimer); heardSnap = null; $$('#table .heard').forEach(el => { el.hidden = true; }); }
+function hideHeard() { clearTimeout(heardTimer); stopAsking(); heardSnap = null; $$('#table .heard').forEach(el => { el.hidden = true; }); }
 function undoHeard() {
+  if ($('#table .voice-pick')) return hideHeard();
   if (!heardSnap) return;
   const ours = heardSnap === undoStack[undoStack.length - 1];
   hideHeard();
@@ -1144,19 +1145,49 @@ Voice.on.partial = text => { if (Voice.listening) showHeard(text || 'Listening�
 Voice.on.miss = text => { hubRig()?.feel('huh'); showHeard(text === 'undo' ? 'Say "undo that"' : text ? `Didn't get that: "${text}"` : 'Didn\'t catch that', { ms: 3000, cls: 'miss' }); };
 Voice.on.command = cmd => {
   if (!game || !$('#table').classList.contains('active')) return;
+  if (cmd.who === null || cmd.from === null) return askPlayer(cmd);
+  doVoice(cmd);
+};
+function doVoice(cmd) {
   const r = runVoice(cmd);
   hubRig()?.feel(r.no ? 'huh' : 'heard');
   showHeard(r.no || r.did, { undoable: !!r.undoable, cls: r.no ? 'miss' : 'done' });
-};
+}
+
+// The amount was clear but not the player ("minus five", "I take three", a name that was not recognized): every player's
+// panel becomes one big button, and the tapped one gets it.
+const stopAsking = () => $$('#table .voice-pick').forEach(el => el.remove());
+function askPlayer(cmd) {
+  const key = cmd.who === null ? 'who' : 'from';
+  const signed = (cmd.n < 0 ? '−' : '+') + Math.abs(cmd.n);
+  const what = key === 'from' ? `${game.seats[cmd.who].name}: ${cmd.n} commander damage` : cmd.type === 'life' ? signed + ' life' : cmd.type === 'set' ? `Life total ${cmd.n}`
+    : cmd.type === 'cmd' ? `${cmd.n} commander damage from ${game.seats[cmd.from].name}` : cmd.type === 'drain' ? `${game.seats[cmd.from].name} drains ${cmd.n}` : `${cmd.set ? cmd.n : signed} ${cmd.type === 'exp' ? 'experience' : cmd.type}`;
+  hubRig()?.feel('heard');
+  showHeard(what + (key === 'from' ? ' from who?' : ' for who?'), { ms: 9000, cls: 'live', small: 'tap a player, or tap here to cancel' });
+  game.seats.forEach((s, i) => {
+    if (s.out || i === (key === 'who' ? cmd.from : cmd.who)) return;
+    seatEls[i].append(h('button', { class: 'voice-pick', onclick: () => doVoice({ ...cmd, [key]: i }) }, h('b', null, key === 'from' ? s.name : what), h('span', null, key === 'from' ? 'tap if it was them' : `tap for ${s.name}`)));
+  });
+}
 
 // Does one command.  -> { did, undoable } or { no: why not }
-function runVoice(c) {
+function runVoice(c, more = false) {
   const seats = game.seats, name = i => seats[i].name;
-  const oneStep = () => { lastUndoKey = ''; pushUndo('voice' + Date.now()); };
+  const oneStep = () => { if (more) return; lastUndoKey = ''; pushUndo('voice' + Date.now()); };
+  if (c.type === 'many') {      // "Logan loses five and Ash gains five": one undo step for both
+    const done = [];
+    for (const x of c.list) {
+      const r = runVoice(x, done.some(d => d.undoable));
+      if (r.no) return done.length ? { did: done.map(d => d.did).join(', ') + '. ' + r.no, undoable: done.some(d => d.undoable) } : r;
+      done.push(r);
+    }
+    return { did: done.map(d => d.did).join(', '), undoable: done.some(d => d.undoable) };
+  }
   if (typeof c.who === 'number' && seats[c.who].out) return { no: name(c.who) + ' is already out' };
-  const list = c.who === 'all' || c.who === 'others' ? seats.map((_, i) => i).filter(i => !seats[i].out && !(c.who === 'others' && i === game.turn)) : [c.who];
+  const list = Array.isArray(c.who) ? c.who.filter(i => !seats[i].out) : c.who === 'all' || c.who === 'others' ? seats.map((_, i) => i).filter(i => !seats[i].out && !(c.who === 'others' && i === game.turn)) : [c.who];
   if (c.who === 'others' && game.turn < 0) return { no: 'Nobody has a turn yet' };
-  const label = c.who === 'all' ? 'Everyone' : c.who === 'others' ? `Everyone but ${seats[game.turn]?.name}` : seats[c.who]?.name;
+  if (c.who !== undefined && !list.length) return { no: 'They are already out' };
+  const label = Array.isArray(c.who) ? (list.length > 2 && list.length === seats.filter(s => !s.out).length - 1 ? 'Everyone but ' + name(seats.findIndex((s, i) => !s.out && !list.includes(i))) : list.map(name).join(' & ')) : c.who === 'all' ? 'Everyone' : c.who === 'others' ? `Everyone but ${seats[game.turn]?.name}` : seats[c.who]?.name;
   const signed = n => (n < 0 ? '−' : '+') + Math.abs(n);
   switch (c.type) {
     case 'pass': {
@@ -1172,17 +1203,31 @@ function runVoice(c) {
     case 'dice': return { did: `d${c.sides}: ${1 + Math.floor(Math.random() * c.sides)}` };
     case 'life': case 'set': {
       const by = i => (c.type === 'set' ? c.n - seats[i].life : c.n);
-      if (c.type === 'set' && !by(c.who)) return { did: `${label} is at ${c.n}` };
+      if (c.type === 'set' && list.every(i => !by(i))) return { did: `${label} is at ${c.n}` };
       oneStep();
-      for (const i of list) { const d = by(i); seats[i].life += d; showDelta(i, d); afterChange(i); boardEvent(i, d < 0 ? 'damage' : 'heal', d); }
+      for (const i of list) { const d = by(i); if (!d) continue; seats[i].life += d; showDelta(i, d); afterChange(i); boardEvent(i, d < 0 ? 'damage' : 'heal', d); }
       return { did: c.type === 'set' ? `${label} is at ${c.n}` : `${label} ${signed(c.n)}`, undoable: true };
     }
-    case 'poison':
+    case 'drain': {
+      if (seats[c.from].out) return { no: name(c.from) + ' is already out' };
       oneStep();
-      for (const i of list) { seats[i].poison += c.n; afterChange(i); boardEvent(i, 'poison', c.n); }
-      return { did: `${label}: ${c.n} poison`, undoable: true };
+      const change = (i, d) => { seats[i].life += d; showDelta(i, d); afterChange(i); boardEvent(i, d < 0 ? 'damage' : 'heal', d); };
+      const took = list.filter(i => i !== c.from);
+      took.forEach(i => change(i, -c.n));
+      change(c.from, c.n);
+      return { did: `${c.who === 'all' || c.who === 'others' ? 'Everyone else' : label} −${c.n}, ${name(c.from)} +${c.n}`, undoable: true };
+    }
+    case 'poison': case 'energy': case 'exp': {
+      oneStep();
+      for (const i of list) {
+        const was = seats[i][c.type], d = Math.max(0, c.set ? c.n : was + c.n) - was;
+        seats[i][c.type] += d; afterChange(i);
+        if (c.type === 'poison' && d > 0) boardEvent(i, 'poison', d);
+      }
+      const what = c.type === 'exp' ? 'experience' : c.type;
+      return { did: `${label}: ${c.set ? 'now ' + c.n : signed(c.n)} ${what}`, undoable: true };
+    }
     case 'cmd': {
-      if (c.from === null) return { no: 'Commander damage from who?' };
       oneStep();
       const s = seats[c.who];
       s.cmd[c.from] += c.n; s.life -= c.n; showDelta(c.who, -c.n); afterChange(c.who); boardEvent(c.who, 'cmd', c.n);
@@ -1221,18 +1266,21 @@ function hubMascot() {
 
 function voiceHelp() {
   const who = game.seats.find(s => !s.guest)?.name || game.seats[0].name, other = game.seats.find(s => s.name !== who)?.name || 'Ash';
-  const row = (what, ...say) => h('div', { class: 'say' }, h('b', null, what), ...say.map(s => h('span', null, `"${s}"`)));
+  const row = (what, ...say) => h('div', { class: 'say' }, h('b', null, what), ...say.map(s => h('span', null, s[0] === '…' ? s : `"${s}"`)));
   modal({
     title: 'Voice commands', wide: true, rot: 0,
     body: h('div', null,
-      h('p', { class: 'hint', style: { fontSize: '16px', marginTop: 0 } }, 'Say "Rabbit" and then the command. When it is loud, hold a finger on the rabbit and just say the command. The sound stays on this laptop: nothing is recorded or sent anywhere.'),
+      h('p', { class: 'hint', style: { fontSize: '16px', marginTop: 0 } }, 'Say "Rabbit" or "Robot" and then the command. These are examples: most normal ways of saying it work. When it is loud, hold a finger on the rabbit and just say the command. The sound stays on this laptop: nothing is recorded or sent anywhere.'),
       h('div', { class: 'say-grid' },
-        row('Turns', 'Rabbit, pass turn', 'undo that', 'pause the game', 'resume the game'),
-        row('Life', `${who} loses five`, `${who} gains three`, `${who} is at twenty`, `${other} hits ${who} for six`),
-        row('Everyone', 'everyone loses two', 'each opponent loses one'),
-        row('Commander damage', `${who} takes seven commander damage from ${other}`),
-        row('Counters', `${who} gets two poison`, `${who} is the monarch`),
-        row('Other', 'roll a d twenty', 'flip a coin', `${who} is out`, 'never mind')),
+        row('Turns', 'Rabbit, pass turn', 'next player', 'undo that', 'take that back', 'pause the game', 'resume the game'),
+        row('Lose life', `${who} loses five`, `${who} minus five`, `hit ${who} for five`, `${other} hits ${who} for six`, `five damage to ${who}`),
+        row('Gain life', `${who} gains three`, `${who} plus three`, `heal ${who} for three`, `give ${who} three life`),
+        row('Life total', `${who} is at twenty`, `${who} goes to twenty`, `set ${who} to twenty`),
+        row('Just the number', 'minus five', 'gain three', 'I take two', '…then tap the player it is for'),
+        row('More than one', 'everyone loses two', 'each opponent loses one', `${who} and ${other} lose two`, `everyone but ${who} loses three`, `${who} loses five and ${other} gains five`),
+        row('Commander damage', `${who} takes seven commander damage from ${other}`, `${other} hits ${who} for seven commander`),
+        row('Counters', `${who} gets two poison`, `${who} gets three energy`, `${who} is the monarch`),
+        row('Other', `${other} drains ${who} for two`, 'roll a d twenty', 'flip a coin', `${who} is dead`, 'never mind')),
       h('p', { class: 'hint' }, 'If a name is not recognized, set a voice name in Roster, or use "seat one", "seat two" (seats count clockwise from the far left).')),
     actions: [{ label: settings.voice === false ? 'Turn voice on' : 'Turn voice off', fn: toggleVoice }, { label: 'Got it', cls: 'gold' }]
   });

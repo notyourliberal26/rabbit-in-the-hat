@@ -3,8 +3,9 @@
   The listening half of voice commands: mic -> offline speech engine (a worker) -> heard words -> VoiceCommands.parse.
   Audio never leaves this process and is never written down; only the last second is kept in memory, for hold-to-talk.
 
-  Two recognizers share one model:
-    wake   hears everything while the table is up; words count only after "rabbit"
+  Two listening modes share one model, and each runs a pair of recognizers on the same audio: [0] knows every phrasing,
+  [1] only the plain core ones, which holds up better in a noisy room.  VoiceCommands.hearBoth picks between them.
+    wake   hears everything while the table is up; words count only after "rabbit" or "robot"
     hold   fed only while a finger is held on the rabbit; no wake word needed
 
   A noisy table may never go quiet, so a command is not left waiting for silence: once the words after "rabbit" make a
@@ -17,14 +18,17 @@
 (() => {
   const V = window.VoiceCommands;
   const RATE = 16000;
-  const SETTLE = 650, WAKE_WINDOW = 6000, HOLD_TAIL = 350;
+  const SETTLE = 650, SETTLE_OPEN = 1300, SETTLE_CORE = 400, WAKE_WINDOW = 6000, HOLD_TAIL = 350;
   const on = { state() {}, listen() {}, partial() {}, command() {}, miss() {} };
   let worker = null, ready = null, wanted = false, state = 'off', starting = null;
   let stream = null, audio = null, node = null;
-  let aliases = [], wakeId = '', holdId = '', serial = 0;
+  let aliases = [], wakeIds = [], holdIds = [], serial = 0;
   let recent = [];                                   // last second of audio, so holding does not clip the first word
-  let listening = false, armedUntil = 0, wakeText = '', soFar = '', wakeSince = 0, flushing = false, windowTimer = 0;
-  let holding = false, holdWords = [], holdReleased = false, holdTimer = 0;
+  let listening = false, armedUntil = 0, windowTimer = 0;
+  const blank = () => ({ text: '', key: '', open: false, since: 0 });
+  let live = [blank(), blank()];                     // what each of the pair makes of the speech so far
+  let finals = null, finalTimer = 0;                 // [words, words] while collecting the finished result of both
+  let holding = false, holdReleased = false, holdWords = [[], []], holdLive = ['', ''], holdReplies = 0, holdTimer = 0, holdDone = 0;
 
   const setState = (s, detail) => { state = s; on.state(s, detail); };
   const setListening = v => { if (v !== listening) { listening = v; on.listen(v); } };
@@ -39,8 +43,8 @@
         if (!m) return;
         if (m.event === 'load') return res();
         if (m.event === 'error') { console.warn('voice:', m.error); return rej(new Error(m.error)); }
-        if (m.recognizerId === wakeId) heardWake(m);
-        else if (m.recognizerId === holdId) heardHold(m);
+        const w = wakeIds.indexOf(m.recognizerId), h = holdIds.indexOf(m.recognizerId);
+        if (w >= 0) heardWake(m, w); else if (h >= 0) heardHold(m, h);
       };
       send({ action: 'load', modelUrl: '../../assets/voice/model.tar.gz' });
     });
@@ -49,28 +53,30 @@
   }
 
   function makeRecognizers() {
-    for (const id of [wakeId, holdId]) if (id) send({ action: 'remove', recognizerId: id });
-    const g = JSON.stringify(V.grammar(aliases));
-    serial++; wakeId = 'wake' + serial; holdId = 'hold' + serial;
-    for (const recognizerId of [wakeId, holdId]) {
-      send({ action: 'create', recognizerId, sampleRate: RATE, grammar: g });
+    for (const recognizerId of [...wakeIds, ...holdIds]) send({ action: 'remove', recognizerId });
+    const grammars = [V.grammar(aliases), V.grammar(aliases, true)].map(g => JSON.stringify(g));
+    serial++;
+    wakeIds = ['wake' + serial, 'wakecore' + serial]; holdIds = ['hold' + serial, 'holdcore' + serial];
+    for (const ids of [wakeIds, holdIds]) ids.forEach((recognizerId, i) => {
+      send({ action: 'create', recognizerId, sampleRate: RATE, grammar: grammars[i] });
       send({ action: 'set', recognizerId, key: 'words', value: true });
-    }
+    });
     reset();
   }
   function reset() {
-    armedUntil = 0; wakeText = soFar = ''; flushing = false; holding = false; holdReleased = false; holdWords = [];
+    armedUntil = 0; live = [blank(), blank()]; finals = null; holding = false; holdReleased = false; holdWords = [[], []];
+    clearTimeout(finalTimer); clearTimeout(holdDone);
     clearTimeout(windowTimer); clearTimeout(holdTimer); setListening(false);
   }
 
-  const feed = (recognizerId, data) => send({ action: 'audioChunk', recognizerId, data, sampleRate: RATE });
+  const feed = (ids, data) => ids.forEach(recognizerId => send({ action: 'audioChunk', recognizerId, data, sampleRate: RATE }));
   function onAudio(block) {
     recent.push(block); if (recent.length > 8) recent.shift();
-    if (holding || holdReleased) { feed(holdId, block); return; }
-    feed(wakeId, block);
+    if (holding || holdReleased) { feed(holdIds, block); return; }
+    feed(wakeIds, block);
     settle();
   }
-  const finish = id => send({ action: 'retrieveFinalResult', recognizerId: id });
+  const finish = ids => ids.forEach(recognizerId => send({ action: 'retrieveFinalResult', recognizerId }));
 
   async function openMic() {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -99,45 +105,64 @@
     clearTimeout(windowTimer);
     windowTimer = setTimeout(() => {   // said "rabbit" and then nothing that makes sense
       if (!listening || holding) return;
-      if (wakeText) { flushing = true; finish(wakeId); } else { armedUntil = 0; setListening(false); }
+      if (live.some(x => x.text)) collect(); else { armedUntil = 0; setListening(false); }
     }, WAKE_WINDOW);
   }
-  function command(heard, needWake) {
-    const r = V.hear(heard, aliases, needWake);
+  function command(pair, needWake) {
+    const r = V.hearBoth(pair[0], pair[1], aliases, needWake);
     if (r) { armedUntil = 0; clearTimeout(windowTimer); setListening(false); if (r.cmd.type !== 'cancel') on.command(r.cmd, r.words.join(' ')); }
     return !!r;
   }
-  const readable = list => list.filter(w => w !== V.UNK && w !== V.WAKE).slice(0, 9).join(' ');
-  function heardWake(m) {
+  const readable = list => list.filter(w => w !== V.UNK && !V.isWake(w)).slice(0, 9).join(' ');
+  const armed = () => listening && Date.now() < armedUntil + 1500;
+
+  function heardWake(m, k) {
     if (m.event === 'partialresult') {
-      const text = m.result.partial;
-      wakeText = text;
-      const list = text.split(' ').filter(Boolean), after = V.afterWake(list) || (Date.now() < armedUntil ? list : null);
+      const x = live[k]; x.text = m.result.partial;
+      const list = x.text.split(' ').filter(Boolean), after = V.afterWake(list) || (Date.now() < armedUntil ? list : null);
       if (!after) return;
       if (!listening) wake();
       // the command so far; its clock restarts whenever it changes, not when chatter after it does
       const r = V.lead(after, aliases), key = r ? r.words.join(' ') : '';
-      if (key !== soFar) { soFar = key; wakeSince = Date.now(); }
-      on.partial(r ? key : readable(after));
+      if (key !== x.key) { x.key = key; x.since = Date.now(); }
+      x.open = !!r?.open;                                        // "minus five..." may still be followed by a name
+      if (k === 0 || !live[0].text) on.partial(r ? key : readable(after));
       return;
     }
     // a finished stretch of speech
-    wakeText = soFar = '';
-    const wasFlush = flushing; flushing = false;
-    const heard = m.result.result || [], list = heard.map(w => w.word), after = V.afterWake(list);
-    const armed = listening && Date.now() < armedUntil + 1500;
-    if ((after || armed) && command(heard, !!after)) return;
-    const words = after || (armed ? list : null);
-    if (!words) { if (listening && Date.now() >= armedUntil) setListening(false); return; }
-    const real = words.filter(w => w !== V.UNK);
-    if (!words.length) { wake(); return; }                      // just "rabbit": keep listening for the rest
-    if (!real.length && !wasFlush) return;                       // only chatter so far
+    const heard = m.result.result || [];
+    live[k] = blank();
+    if (!finals) {
+      if (!V.afterWake(heard.map(w => w.word)) && !(armed() && heard.length)) {
+        if (listening && Date.now() >= armedUntil) setListening(false);
+        return;
+      }
+      collect([wakeIds[1 - k]]);                                  // the other one is given the same ending
+    }
+    finals[k] = [...(finals[k] || []), ...heard];
+    if (finals[0] && finals[1]) decide();
+  }
+  // ask for the finished words now, and act once both have answered
+  function collect(ids = wakeIds) {
+    finals = [null, null]; finish(ids);
+    clearTimeout(finalTimer); finalTimer = setTimeout(decide, 1500);
+  }
+  function decide() {
+    if (!finals) return;
+    const pair = finals.map(x => x || []); finals = null; clearTimeout(finalTimer);
+    const lists = pair.map(x => x.map(w => w.word)), after = lists.map(V.afterWake), woke = after[0] || after[1];
+    if (command(pair, !!woke)) return;
+    const words = woke || lists[0];
+    if (woke && !after.some(a => a?.length)) { wake(); return; }  // just "rabbit": keep listening for the rest
+    if (!words.some(w => w !== V.UNK) && Date.now() < armedUntil) return;      // only chatter so far
     armedUntil = 0; clearTimeout(windowTimer); setListening(false);
     on.miss(readable(words));
   }
   // called with every block of audio: take a finished command without waiting for the room to go quiet
   function settle() {
-    if (listening && !flushing && soFar && Date.now() - wakeSince >= SETTLE) { flushing = true; finish(wakeId); }
+    if (!listening || finals) return;
+    const now = Date.now();
+    if (live.some((x, k) => x.key && now - x.since >= (x.open ? SETTLE_OPEN : SETTLE) + (k ? SETTLE_CORE : 0))) collect();
   }
 
   // ---------- hold to talk ----------
@@ -145,35 +170,36 @@
     if (state !== 'ready') return false;
     if (down) {
       if (holding || holdReleased) return false;
-      holding = true; holdWords = []; armedUntil = 0; clearTimeout(windowTimer);
-      if (wakeText) { wakeText = soFar = ''; finish(wakeId); }
-      recent.forEach(b => feed(holdId, b));
+      holding = true; holdWords = [[], []]; holdLive = ['', '']; holdReplies = 0; armedUntil = 0; clearTimeout(windowTimer);
+      if (live.some(x => x.text)) { live = [blank(), blank()]; finish(wakeIds); }
+      finals = null; clearTimeout(finalTimer);
+      recent.forEach(b => feed(holdIds, b));
       setListening(true); on.partial('');
     } else if (holding) {
       holding = false; holdReleased = true;
-      holdTimer = setTimeout(() => finish(holdId), HOLD_TAIL);   // the end of the last word
+      holdTimer = setTimeout(() => { holdReplies = 0; finish(holdIds); }, HOLD_TAIL);   // the end of the last word
     }
     return true;
   }
-  let holdPartial = '', holdDone = 0;
-  function heardHold(m) {
+  function heardHold(m, k) {
     if (m.event === 'partialresult') {
-      holdPartial = m.result.partial;
-      on.partial(readable([...holdWords.map(w => w.word), ...holdPartial.split(' ')].filter(Boolean)));
+      holdLive[k] = m.result.partial;
+      if (k === 0) on.partial(readable([...holdWords[0].map(w => w.word), ...holdLive[0].split(' ')].filter(Boolean)));
       return;
     }
-    holdWords.push(...(m.result.result || []));
+    holdWords[k].push(...(m.result.result || []));
     if (!holdReleased) return;
+    holdReplies++;
     clearTimeout(holdDone);
     const done = () => {
-      const heard = holdWords;
-      holdReleased = false; holdWords = [];
-      if (command(heard, false)) return;
+      const pair = holdWords;
+      holdReleased = false; holdWords = [[], []];
+      if (command(pair, false)) return;
       setListening(false);
-      on.miss(readable(heard.map(w => w.word)));
+      on.miss(readable(pair[0].map(w => w.word)));
     };
     // a natural pause can end just before the release; give the real ending a moment to arrive
-    if (V.hear(holdWords, aliases, false)) done(); else holdDone = setTimeout(done, 250);
+    if (holdReplies >= 2 && V.hearBoth(holdWords[0], holdWords[1], aliases, false)) done(); else holdDone = setTimeout(done, holdReplies >= 2 ? 250 : 800);
   }
 
   // ---------- on / off ----------
